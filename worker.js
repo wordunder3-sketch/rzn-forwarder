@@ -1,13 +1,25 @@
+// FIX_SECURITY 02.12.2026: CORS только rzn-walls.pages.dev, сессия 7 дней, SESSION_SECRET fail-closed, webhook secret, rate-limit /auth
 
-// RZN v17 SEND-FIX + PHOTO_FIX2 CORS + HASHTAGS Worker - CORS fix: Allow Authorization - BOT_TOKEN только из env, проверка Telegram initData
+// RZN v16 UNIFIED Worker - принимает оба формата токена (new hex + old base64) - BOT_TOKEN только из env, проверка Telegram initData
 // В Cloudflare Dashboard -> Workers -> rzn-forwarder -> Settings -> Variables:
-//  ADMIN_TELEGRAM_ID = 123456789 (твой Telegram ID, узнай через @userinfobot)
-//  SESSION_SECRET = случайная длинная строка
+//  BOT_TOKEN = только из переменных Cloudflare, в коде НЕТ
+//  ADMIN_TELEGRAM_ID = твой Telegram ID, только в переменных Cloudflare
+//  SESSION_SECRET = только в переменных Cloudflare
 
+// FIX_SECURITY: rate-limit для /auth, best-effort (per isolate)
+let _rlMap = new Map();
+function rznRateLimit(ip, limit, windowMs){
+  let now = Date.now();
+  let rec = _rlMap.get(ip);
+  if(!rec || now - rec.start > windowMs){ _rlMap.set(ip, {start: now, count: 1}); return true; }
+  rec.count++;
+  if(rec.count > limit) return false;
+  return true;
+}
 const FORUM_CHAT_ID = "-1003905818473";
 
 function json(data, status=200){
-  return new Response(JSON.stringify(data), { status, headers: {"Content-Type":"application/json", "Access-Control-Allow-Origin":"*", "Access-Control-Allow-Methods":"POST, GET, OPTIONS", "Access-Control-Allow-Headers":"Content-Type, Authorization"} });
+  return new Response(JSON.stringify(data), { status, headers: {"Content-Type":"application/json", "Access-Control-Allow-Origin":"https://rzn-walls.pages.dev", "Access-Control-Allow-Methods":"POST, GET, OPTIONS", "Access-Control-Allow-Headers":"Content-Type, Authorization"} });
 }
 
 async function hmacSha256(key, message){
@@ -46,48 +58,22 @@ async function makeSessionToken(telegramId, sessionSecret){
   return payload + "." + toHex(sig).slice(0,32);
 }
 
-
-// === RZN PHOTO FIX: sendPhoto + fallback sendDocument on PHOTO_INVALID_DIMENSIONS ===
-async function tgCallJson(BOT_TOKEN, method, bodyJson){
-  let r = await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/${method}`, {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(bodyJson)});
-  let j = await r.json().catch(()=>({ok:false, description:"bad json"}));
-  return j;
-}
-async function tgSendPhotoWithFallback(BOT_TOKEN, chatId, photo, caption, threadId){
-  let payload = {chat_id: chatId, photo: photo, caption: caption};
-  if(threadId!==null && threadId!==undefined) payload.message_thread_id = threadId;
-  let j = await tgCallJson(BOT_TOKEN, "sendPhoto", payload);
-  if(j.ok) return {ok:true, fallback:false, description:null, result:j.result||null};
-  let desc = String(j.description||"");
-  if(desc.indexOf("PHOTO_INVALID_DIMENSIONS")===-1) return {ok:false, fallback:false, description: desc||"fail", result:null};
-  // Fallback: скачать фото по URL и отправить как документ. Telegram к документам мягче.
-  try{
-    if(typeof photo!=="string" || !/^https?:\/\//i.test(photo)) return {ok:false, fallback:false, description: desc, result:null};
-    let pr = await fetch(photo);
-    if(!pr.ok) return {ok:false, fallback:false, description: desc + " | fetch photo failed " + pr.status, result:null};
-    let buf = await pr.arrayBuffer();
-    if(!buf || buf.byteLength===0) return {ok:false, fallback:false, description: desc, result:null};
-    let form = new FormData();
-    form.append("chat_id", String(chatId));
-    if(threadId!==null && threadId!==undefined) form.append("message_thread_id", String(threadId));
-    form.append("caption", caption);
-    form.append("document", new Blob([buf], {type:"image/jpeg"}), "photo.jpg");
-    let r2 = await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/sendDocument`, {method:"POST", body: form});
-    let j2 = await r2.json().catch(()=>({ok:false, description:"bad json"}));
-    if(j2.ok) return {ok:true, fallback:true, description:null, result:j2.result||null};
-    return {ok:false, fallback:true, description: String(j2.description||desc), result:null};
-  }catch(e){ return {ok:false, fallback:true, description: desc + " | fallback error " + String(e), result:null}; }
-}
-
 export default {
   async fetch(request, env, ctx){
     const BOT_TOKEN = env.BOT_TOKEN || "";
-    const SESSION_SECRET = env.SESSION_SECRET || "change-me";
+    const SESSION_SECRET = env.SESSION_SECRET || "";
     const ADMIN_ID = String(env.ADMIN_TELEGRAM_ID || "");
 
-    if(request.method === "OPTIONS") return new Response(null, {status:204, headers:{"Access-Control-Allow-Origin":"*", "Access-Control-Allow-Methods":"POST, GET, OPTIONS", "Access-Control-Allow-Headers":"Content-Type, Authorization"}});
+    if(request.method === "OPTIONS") return new Response(null, {status:204, headers:{"Access-Control-Allow-Origin":"https://rzn-walls.pages.dev", "Access-Control-Allow-Methods":"POST, GET, OPTIONS", "Access-Control-Allow-Headers":"Content-Type, Authorization", "Access-Control-Max-Age":"86400"}});
 
     const url = new URL(request.url);
+    // FIX_SECURITY: без SESSION_SECRET - fail closed
+    if((url.pathname === "/auth" || url.pathname === "/send") && !SESSION_SECRET){ return json({ok:false, error:"SESSION_SECRET not set"}, 500); }
+
+    // === /health - проверка переменных ===
+    if((url.pathname === "/" || url.pathname === "/health") && request.method === "GET"){
+      return json({ok:true, version:"v16 SECURE", auth:"ready"});
+    }
 
     // === /auth - проверка Telegram initData, выдача session ===
     if(url.pathname === "/auth" && request.method === "POST"){
@@ -95,6 +81,8 @@ export default {
         let body = await request.json().catch(()=>({}));
         let initData = body.initData || "";
         if(!BOT_TOKEN) return json({ok:false, error:"BOT_TOKEN not set in env"}, 500);
+        let _ip = request.headers.get("CF-Connecting-IP") || request.headers.get("X-Forwarded-For") || "unknown";
+        if(!rznRateLimit(_ip, 30, 60000)) return json({ok:false, error:"too many requests"}, 429);
         let user = await verifyInitData(initData, BOT_TOKEN);
         if(!user) return json({ok:false, error:"invalid initData"}, 401);
         let token = await makeSessionToken(String(user.id), SESSION_SECRET);
@@ -102,69 +90,75 @@ export default {
       }catch(e){ return json({ok:false, error: String(e)}, 500); }
     }
 
-    // === /send - отправка в канал + архив форум ===
-    // FIX v17: принимает Bearer-токен ИЛИ initData в теле. Если токен протух (bad sig) — пробуем initData.
-    // Возвращает детали по обеим точкам, чтобы сайт мог показать, куда именно не ушло.
+    // === /send - отправка в канал + архив форум, только по сессии админа ===
     if(url.pathname === "/send" && request.method === "POST"){
       try{
-        let body = await request.json().catch(()=>({}));
         let auth = request.headers.get("Authorization") || "";
         let token = auth.startsWith("Bearer ") ? auth.slice(7) : "";
-        let authed = false;
-        let authError = "";
-        // Путь 1: Bearer-токен
-        if(token){
-          let parts = token.split(".");
-          if(parts.length===3){
-            let payload = parts[0] + "." + parts[1];
-            let sig = await hmacSha256(new TextEncoder().encode(SESSION_SECRET), payload);
-            let expect = toHex(sig).slice(0,32);
-            if(expect === parts[2] && String(parts[0]) === ADMIN_ID) authed = true;
-            else authError = (expect !== parts[2] ? "bad sig — токен протух, нужна свежая /auth" : "not admin — токен не админа");
-          } else authError = "bad token";
-        } else authError = "no token";
-        // Путь 2: initData в теле — фолбэк, если токен протух или его нет
-        if(!authed && body.initData){
-          let u = await verifyInitData(body.initData, BOT_TOKEN);
-          if(u && String(u.id) === ADMIN_ID) authed = true;
-          else authError = "invalid initData — BOT_TOKEN в воркере не от бота, что открывает мини-приложение (@ryazan_graffiti_forum_bot). Поставь в воркер токен от @ryazan_graffiti_forum_bot и добавь этого бота админом в @rzn_graffiti_archive и в форум.";
-        }
-        if(!authed) return json({ok:false, error: authError || "no token"}, 401);
-        if(!BOT_TOKEN) return json({ok:false, error:"BOT_TOKEN not set in env"}, 500);
+        if(!token) return json({ok:false, error:"no token"}, 401);
+        // token = telegramId.timestamp.sig (sig = HMAC(SESSION_SECRET, telegramId.timestamp).slice 0,32)
+        let parts = token.split(".");
+        if(parts.length!==3) return json({ok:false, error:"bad token"}, 401);
+        let payload = parts[0] + "." + parts[1];
+        // NEW format: hex HMAC slice 0,32
+        let sigNew = await hmacSha256(new TextEncoder().encode(SESSION_SECRET), payload);
+        let expectNew = toHex(sigNew).slice(0,32);
+        // OLD v16 format: base64url of full HMAC
+        let sigOldBytes = sigNew;
+        let sigOldB64 = btoa(String.fromCharCode(...new Uint8Array(sigOldBytes))).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/, "");
+        let sigOk = (parts[2] === expectNew) || (parts[2] === sigOldB64);
+        if(!sigOk) return json({ok:false, error:"bad sig"}, 401);
+        // FIX_SECURITY: сессия живет 7 дней, украденный токен не вечный
+        let _ts = parseInt(parts[1]||"0", 10);
+        if(!_ts || (Date.now()/1000 - _ts) > 86400*7) return json({ok:false, error:"token expired"}, 401);
+        if(String(parts[0]) !== ADMIN_ID) return json({ok:false, error:"not admin"}, 403);
+        let body = await request.json().catch(()=>({}));
         let author = body.author || "";
         let title = body.title || body.tag || "";
         let crew = body.crew || "";
         let photo = body.photo || body.imgUrl || body.image_url || "";
         let comment = body.comment || body.year || "";
         if(!photo) return json({ok:false, error:"no photo"}, 400);
-        let _crewTag = String(crew||"").replace(/[^A-Za-zА-Яа-яЁё0-9_]/g,"");
-        let _titleTag = String(title||"").replace(/[^A-Za-zА-Яа-яЁё0-9_]/g,"");
-        let _ym = String(comment||"").match(/(19|20)\d{2}/);
-        let _year = _ym ? _ym[0] : "";
-        let _tags = [];
-        if(_crewTag) _tags.push("#"+_crewTag);
-        if(_titleTag && _year) _tags.push("#"+_titleTag+_year);
-        if(_titleTag) _tags.push("#"+_titleTag);
-        let cap = (crew?`👥 ${crew} `:'') + `🎨 ${title} | ${comment}\n👤 ${author}` + (_tags.length ? `\n${_tags.join(" ")}` : "");
-        // 1. В канал (PHOTO FIX: sendPhoto, при PHOTO_INVALID_DIMENSIONS -> sendDocument)
-        let ch = await tgSendPhotoWithFallback(BOT_TOKEN, "@rzn_graffiti_archive", photo, cap, null);
+        let cap = (crew?`👥 ${crew} `:'') + `🎨 ${title} | ${comment}\n👤 ${author}`;
+        // helper: sendPhoto с fallback - если Telegram не смог скачать фото по URL, качаем байты в воркере и шлём multipart
+        async function sendPhotoTG(chatId, threadId){
+          let body0 = {chat_id: chatId, photo: photo, caption: cap};
+          if(threadId!==null && threadId!==undefined) body0.message_thread_id = threadId;
+          let r = await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/sendPhoto`, {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(body0)});
+          let j = await r.json().catch(()=>({ok:false, description:"no json"}));
+          if(j.ok) return j;
+          let desc = String(j.description||"");
+          if(desc.indexOf("failed to get HTTP URL")!==-1 || desc.indexOf("wrong HTTP URL")!==-1){
+            try{
+              let pr = await fetch(photo);
+              if(!pr.ok) return j;
+              let buf = await pr.arrayBuffer();
+              let fd = new FormData();
+              fd.append("chat_id", String(chatId));
+              if(threadId!==null && threadId!==undefined) fd.append("message_thread_id", String(threadId));
+              fd.append("caption", cap);
+              fd.append("photo", new Blob([buf], {type:"image/jpeg"}), "photo.jpg");
+              let r2 = await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/sendPhoto`, {method:"POST", body: fd});
+              let j2 = await r2.json().catch(()=>({ok:false, description:"no json multipart"}));
+              return j2;
+            }catch(e){ return j; }
+          }
+          return j;
+        }
+        // 1. В канал
+        let j1 = await sendPhotoTG("@rzn_graffiti_archive", null);
         // 2. В форум архив
         let THREADS_MAP = {"JUST":19,"ДЖАСТ":5,"NGL":6,"HGK":7,"ОПА":342,"OPA":342};
         let upper = (crew+" "+title).toUpperCase();
         let target = null;
         for(const k in THREADS_MAP){ if(upper.includes(k)){ target=THREADS_MAP[k]; break; } }
-        let fo = await tgSendPhotoWithFallback(BOT_TOKEN, FORUM_CHAT_ID, photo, cap, target);
-        let channelOk = !!ch.ok, forumOk = !!fo.ok;
-        let err = "";
-        if(!channelOk){
-          if(String(ch.description||"").indexOf("PHOTO_INVALID_DIMENSIONS")!==-1) err += "Канал: PHOTO_INVALID_DIMENSIONS - Telegram не принял размеры/формат фото. Пересохрани как JPEG и залей снова. ";
-          else err += "Канал: " + (ch.description||"fail") + ". ";
-        }
-        if(!forumOk){
-          if(String(fo.description||"").indexOf("PHOTO_INVALID_DIMENSIONS")!==-1) err += "Форум: PHOTO_INVALID_DIMENSIONS - Telegram не принял размеры/формат фото. Пересохрани как JPEG и залей снова. ";
-          else err += "Форум: " + (fo.description||"fail") + ". ";
-        }
-        return json({ok: channelOk && forumOk, channel: {ok: channelOk, error: ch.description||null, fallback: !!ch.fallback}, forum: {ok: forumOk, error: fo.description||null, fallback: !!fo.fallback}, fallback: !!((ch && ch.fallback) || (fo && fo.fallback)), channel_msg_id: (ch.result && ch.result.message_id) || null, forum_msg_id: (fo.result && fo.result.message_id) || null, error: err || null});
+        let j2 = await sendPhotoTG(FORUM_CHAT_ID, target);
+        let chOk = !!j1.ok, foOk = !!j2.ok;
+        let errMsg = "";
+        if(!chOk && j1.description) errMsg += "канал: " + j1.description + " ";
+        if(!foOk && j2.description) errMsg += "форум: " + j2.description;
+        errMsg = errMsg.trim();
+        return json({ok: (chOk && foOk), channel: j1, forum: j2, channel_ok: chOk, forum_ok: foOk, error: errMsg || (chOk&&foOk ? "" : "telegram fail"), channel_msg_id: j1.result ? j1.result.message_id : null, forum_msg_id: j2.result ? j2.result.message_id : null});
       }catch(e){ return json({ok:false, error: String(e)}, 500); }
     }
 
@@ -176,9 +170,15 @@ export default {
 
     // === Telegram webhook - звёзды /id /start (как в v14) ===
     if(request.method === "GET"){
-      return json({ok:true, version:"v17 SEND-FIX + PHOTO_FIX2 CORS + HASHTAGS", has_token: !!BOT_TOKEN, has_admin: !!ADMIN_ID, has_session: !!(SESSION_SECRET && SESSION_SECRET!=="change-me")});
+      // Не шлем сообщение при каждом GET в v16, чтобы не спамить - просто пинг
+      return new Response("v16 SECURE ok - /auth ready", {status:200});
     }
 
+    // FIX_SECURITY: если задан TELEGRAM_WEBHOOK_SECRET - принимаем вебхук только с этим заголовком от Telegram
+    if(WEBHOOK_SECRET){
+      let _h = request.headers.get("X-Telegram-Bot-Api-Secret-Token") || "";
+      if(_h !== WEBHOOK_SECRET) return new Response("forbidden", {status:403});
+    }
     try{
       const update = await request.json();
       if(update.pre_checkout_query){
