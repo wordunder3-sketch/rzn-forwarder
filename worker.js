@@ -1,5 +1,5 @@
 
-// RZN v17 SEND-FIX + PHOTO_FIX2 CORS Worker - CORS fix: Allow Authorization - BOT_TOKEN только из env, проверка Telegram initData
+// RZN v17 SEND-FIX + PHOTO_FIX2 CORS + HASHTAGS Worker - CORS fix: Allow Authorization - BOT_TOKEN только из env, проверка Telegram initData
 // В Cloudflare Dashboard -> Workers -> rzn-forwarder -> Settings -> Variables:
 //  ADMIN_TELEGRAM_ID = 123456789 (твой Telegram ID, узнай через @userinfobot)
 //  SESSION_SECRET = случайная длинная строка
@@ -137,7 +137,15 @@ export default {
         let photo = body.photo || body.imgUrl || body.image_url || "";
         let comment = body.comment || body.year || "";
         if(!photo) return json({ok:false, error:"no photo"}, 400);
-        let cap = (crew?`👥 ${crew} `:'') + `🎨 ${title} | ${comment}\n👤 ${author}`;
+        let _crewTag = String(crew||"").replace(/[^A-Za-zА-Яа-яЁё0-9_]/g,"");
+        let _titleTag = String(title||"").replace(/[^A-Za-zА-Яа-яЁё0-9_]/g,"");
+        let _ym = String(comment||"").match(/(19|20)\d{2}/);
+        let _year = _ym ? _ym[0] : "";
+        let _tags = [];
+        if(_crewTag) _tags.push("#"+_crewTag);
+        if(_titleTag && _year) _tags.push("#"+_titleTag+_year);
+        if(_titleTag) _tags.push("#"+_titleTag);
+        let cap = (crew?`👥 ${crew} `:'') + `🎨 ${title} | ${comment}\n👤 ${author}` + (_tags.length ? `\n${_tags.join(" ")}` : "");
         // 1. В канал (PHOTO FIX: sendPhoto, при PHOTO_INVALID_DIMENSIONS -> sendDocument)
         let ch = await tgSendPhotoWithFallback(BOT_TOKEN, "@rzn_graffiti_archive", photo, cap, null);
         // 2. В форум архив
@@ -168,7 +176,7 @@ export default {
 
     // === Telegram webhook - звёзды /id /start (как в v14) ===
     if(request.method === "GET"){
-      return json({ok:true, version:"v17 SEND-FIX + PHOTO_FIX2 CORS", has_token: !!BOT_TOKEN, has_admin: !!ADMIN_ID, has_session: !!(SESSION_SECRET && SESSION_SECRET!=="change-me")});
+      return json({ok:true, version:"v17 SEND-FIX + PHOTO_FIX2 CORS + HASHTAGS", has_token: !!BOT_TOKEN, has_admin: !!ADMIN_ID, has_session: !!(SESSION_SECRET && SESSION_SECRET!=="change-me")});
     }
 
     try{
