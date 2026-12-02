@@ -72,7 +72,7 @@ export default {
 
     // === /health - проверка переменных ===
     if((url.pathname === "/" || url.pathname === "/health") && request.method === "GET"){
-      return json({ok:true, version:"v16 SECURE", auth:"ready"});
+      return json({ok:true, version:"v16 SECURE + NOT_ADMIN_FIX", auth:"ready", has_admin: !!ADMIN_ID});
     }
 
     // === /auth - проверка Telegram initData, выдача session ===
@@ -91,28 +91,42 @@ export default {
     }
 
     // === /send - отправка в канал + архив форум, только по сессии админа ===
+    // FIX_NOT_ADMIN: токен может быть от другого аккаунта (кэш после смены аккаунта). Если токен не админский - пробуем свежий initData из тела, он авторитетнее кэша.
     if(url.pathname === "/send" && request.method === "POST"){
       try{
+        if(!ADMIN_ID) return json({ok:false, error:"admin not configured"}, 500);
+        let _bodyEarly = await request.json().catch(()=>({}));
         let auth = request.headers.get("Authorization") || "";
         let token = auth.startsWith("Bearer ") ? auth.slice(7) : "";
-        if(!token) return json({ok:false, error:"no token"}, 401);
-        // token = telegramId.timestamp.sig (sig = HMAC(SESSION_SECRET, telegramId.timestamp).slice 0,32)
-        let parts = token.split(".");
-        if(parts.length!==3) return json({ok:false, error:"bad token"}, 401);
-        let payload = parts[0] + "." + parts[1];
-        // NEW format: hex HMAC slice 0,32
-        let sigNew = await hmacSha256(new TextEncoder().encode(SESSION_SECRET), payload);
-        let expectNew = toHex(sigNew).slice(0,32);
-        // OLD v16 format: base64url of full HMAC
-        let sigOldBytes = sigNew;
-        let sigOldB64 = btoa(String.fromCharCode(...new Uint8Array(sigOldBytes))).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/, "");
-        let sigOk = (parts[2] === expectNew) || (parts[2] === sigOldB64);
-        if(!sigOk) return json({ok:false, error:"bad sig"}, 401);
-        // FIX_SECURITY: сессия живет 7 дней, украденный токен не вечный
-        let _ts = parseInt(parts[1]||"0", 10);
-        if(!_ts || (Date.now()/1000 - _ts) > 86400*7) return json({ok:false, error:"token expired"}, 401);
-        if(String(parts[0]) !== ADMIN_ID) return json({ok:false, error:"not admin"}, 403);
-        let body = await request.json().catch(()=>({}));
+        let _isAdminByToken = false;
+        let _tokenId = "";
+        if(token){
+          let _parts = token.split(".");
+          if(_parts.length===3){
+            let _payload = _parts[0] + "." + _parts[1];
+            let _sig = await hmacSha256(new TextEncoder().encode(SESSION_SECRET), _payload);
+            let _exp = toHex(_sig).slice(0,32);
+            let _sigOldB64 = btoa(String.fromCharCode(...new Uint8Array(_sig))).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/, "");
+            let _sigOk = (_parts[2] === _exp) || (_parts[2] === _sigOldB64);
+            let _ts = parseInt(_parts[1]||"0", 10);
+            let _notExpired = _ts && (Date.now()/1000 - _ts) <= 86400*7;
+            if(_sigOk && _notExpired && String(_parts[0])===ADMIN_ID){ _isAdminByToken = true; }
+            _tokenId = String(_parts[0]||"");
+          }
+        }
+        // Fallback: свежий initData из тела - проверяем подпись, как в /auth
+        if(!_isAdminByToken && _bodyEarly.initData){
+          let _u = await verifyInitData(_bodyEarly.initData, BOT_TOKEN);
+          if(_u && String(_u.id)===ADMIN_ID){ _isAdminByToken = true; }
+        }
+        if(!_isAdminByToken){
+          if(!token && !_bodyEarly.initData) return json({ok:false, error:"no token"}, 401);
+          if(token && _tokenId && _tokenId !== ADMIN_ID) return json({ok:false, error:"not admin"}, 403);
+          return json({ok:false, error:"not admin"}, 403);
+        }
+        // Дальше тело уже прочитано в _bodyEarly, используем его вместо повторного request.json()
+        let body = _bodyEarly;
+        // Токен уже проверен выше (включая fallback по initData), тело уже в body
         let author = body.author || "";
         let title = body.title || body.tag || "";
         let crew = body.crew || "";
