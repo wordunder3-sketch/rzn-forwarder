@@ -1,5 +1,5 @@
 
-// RZN v17 SEND-FIX + PHOTO_FIX Worker - BOT_TOKEN только из env, проверка Telegram initData
+// RZN v17 SEND-FIX + PHOTO_FIX2 CORS Worker - CORS fix: Allow Authorization - BOT_TOKEN только из env, проверка Telegram initData
 // В Cloudflare Dashboard -> Workers -> rzn-forwarder -> Settings -> Variables:
 //  ADMIN_TELEGRAM_ID = 123456789 (твой Telegram ID, узнай через @userinfobot)
 //  SESSION_SECRET = случайная длинная строка
@@ -7,7 +7,7 @@
 const FORUM_CHAT_ID = "-1003905818473";
 
 function json(data, status=200){
-  return new Response(JSON.stringify(data), { status, headers: {"Content-Type":"application/json", "Access-Control-Allow-Origin":"*", "Access-Control-Allow-Methods":"POST, GET, OPTIONS", "Access-Control-Allow-Headers":"Content-Type"} });
+  return new Response(JSON.stringify(data), { status, headers: {"Content-Type":"application/json", "Access-Control-Allow-Origin":"*", "Access-Control-Allow-Methods":"POST, GET, OPTIONS", "Access-Control-Allow-Headers":"Content-Type, Authorization"} });
 }
 
 async function hmacSha256(key, message){
@@ -85,7 +85,7 @@ export default {
     const SESSION_SECRET = env.SESSION_SECRET || "change-me";
     const ADMIN_ID = String(env.ADMIN_TELEGRAM_ID || "");
 
-    if(request.method === "OPTIONS") return new Response(null, {status:204, headers:{"Access-Control-Allow-Origin":"*", "Access-Control-Allow-Methods":"POST, GET, OPTIONS", "Access-Control-Allow-Headers":"Content-Type"}});
+    if(request.method === "OPTIONS") return new Response(null, {status:204, headers:{"Access-Control-Allow-Origin":"*", "Access-Control-Allow-Methods":"POST, GET, OPTIONS", "Access-Control-Allow-Headers":"Content-Type, Authorization"}});
 
     const url = new URL(request.url);
 
@@ -168,7 +168,7 @@ export default {
 
     // === Telegram webhook - звёзды /id /start (как в v14) ===
     if(request.method === "GET"){
-      return json({ok:true, version:"v17 SEND-FIX + PHOTO_FIX", has_token: !!BOT_TOKEN, has_admin: !!ADMIN_ID, has_session: !!(SESSION_SECRET && SESSION_SECRET!=="change-me")});
+      return json({ok:true, version:"v17 SEND-FIX + PHOTO_FIX2 CORS", has_token: !!BOT_TOKEN, has_admin: !!ADMIN_ID, has_session: !!(SESSION_SECRET && SESSION_SECRET!=="change-me")});
     }
 
     try{
