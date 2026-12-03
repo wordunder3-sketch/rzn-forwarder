@@ -1,4 +1,4 @@
-// FIX_SECURITY 02.12.2026: CORS только rzn-walls.pages.dev, сессия 7 дней, SESSION_SECRET fail-closed, webhook secret, rate-limit /auth
+// FIX_SECURITY_HASHTAGS 03.12.2026: FIX_SECURITY + хештеги обратно (#CREW #TitleYear #Title). CORS только rzn-walls.pages.dev, сессия 7 дней, SESSION_SECRET fail-closed, webhook secret, rate-limit /auth
 
 // RZN v16 UNIFIED Worker - принимает оба формата токена (new hex + old base64) - BOT_TOKEN только из env, проверка Telegram initData
 // В Cloudflare Dashboard -> Workers -> rzn-forwarder -> Settings -> Variables:
@@ -63,6 +63,7 @@ export default {
     const BOT_TOKEN = env.BOT_TOKEN || "";
     const SESSION_SECRET = env.SESSION_SECRET || "";
     const ADMIN_ID = String(env.ADMIN_TELEGRAM_ID || "");
+    const WEBHOOK_SECRET = env.TELEGRAM_WEBHOOK_SECRET || "";
 
     if(request.method === "OPTIONS") return new Response(null, {status:204, headers:{"Access-Control-Allow-Origin":"https://rzn-walls.pages.dev", "Access-Control-Allow-Methods":"POST, GET, OPTIONS", "Access-Control-Allow-Headers":"Content-Type, Authorization", "Access-Control-Max-Age":"86400"}});
 
@@ -72,7 +73,7 @@ export default {
 
     // === /health - проверка переменных ===
     if((url.pathname === "/" || url.pathname === "/health") && request.method === "GET"){
-      return json({ok:true, version:"v16 SECURE + NOT_ADMIN_FIX", auth:"ready", has_admin: !!ADMIN_ID});
+      return json({ok:true, version:"v16 SECURE", auth:"ready", has_admin: !!ADMIN_ID});
     }
 
     // === /auth - проверка Telegram initData, выдача session ===
@@ -91,49 +92,49 @@ export default {
     }
 
     // === /send - отправка в канал + архив форум, только по сессии админа ===
-    // FIX_NOT_ADMIN: токен может быть от другого аккаунта (кэш после смены аккаунта). Если токен не админский - пробуем свежий initData из тела, он авторитетнее кэша.
     if(url.pathname === "/send" && request.method === "POST"){
       try{
-        if(!ADMIN_ID) return json({ok:false, error:"admin not configured"}, 500);
-        let _bodyEarly = await request.json().catch(()=>({}));
         let auth = request.headers.get("Authorization") || "";
         let token = auth.startsWith("Bearer ") ? auth.slice(7) : "";
-        let _isAdminByToken = false;
-        let _tokenId = "";
-        if(token){
-          let _parts = token.split(".");
-          if(_parts.length===3){
-            let _payload = _parts[0] + "." + _parts[1];
-            let _sig = await hmacSha256(new TextEncoder().encode(SESSION_SECRET), _payload);
-            let _exp = toHex(_sig).slice(0,32);
-            let _sigOldB64 = btoa(String.fromCharCode(...new Uint8Array(_sig))).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/, "");
-            let _sigOk = (_parts[2] === _exp) || (_parts[2] === _sigOldB64);
-            let _ts = parseInt(_parts[1]||"0", 10);
-            let _notExpired = _ts && (Date.now()/1000 - _ts) <= 86400*7;
-            if(_sigOk && _notExpired && String(_parts[0])===ADMIN_ID){ _isAdminByToken = true; }
-            _tokenId = String(_parts[0]||"");
-          }
-        }
-        // Fallback: свежий initData из тела - проверяем подпись, как в /auth
-        if(!_isAdminByToken && _bodyEarly.initData){
-          let _u = await verifyInitData(_bodyEarly.initData, BOT_TOKEN);
-          if(_u && String(_u.id)===ADMIN_ID){ _isAdminByToken = true; }
-        }
-        if(!_isAdminByToken){
-          if(!token && !_bodyEarly.initData) return json({ok:false, error:"no token"}, 401);
-          if(token && _tokenId && _tokenId !== ADMIN_ID) return json({ok:false, error:"not admin"}, 403);
-          return json({ok:false, error:"not admin"}, 403);
-        }
-        // Дальше тело уже прочитано в _bodyEarly, используем его вместо повторного request.json()
-        let body = _bodyEarly;
-        // Токен уже проверен выше (включая fallback по initData), тело уже в body
+        if(!token) return json({ok:false, error:"no token"}, 401);
+        // token = telegramId.timestamp.sig (sig = HMAC(SESSION_SECRET, telegramId.timestamp).slice 0,32)
+        let parts = token.split(".");
+        if(parts.length!==3) return json({ok:false, error:"bad token"}, 401);
+        let payload = parts[0] + "." + parts[1];
+        // NEW format: hex HMAC slice 0,32
+        let sigNew = await hmacSha256(new TextEncoder().encode(SESSION_SECRET), payload);
+        let expectNew = toHex(sigNew).slice(0,32);
+        // OLD v16 format: base64url of full HMAC
+        let sigOldBytes = sigNew;
+        let sigOldB64 = btoa(String.fromCharCode(...new Uint8Array(sigOldBytes))).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/, "");
+        let sigOk = (parts[2] === expectNew) || (parts[2] === sigOldB64);
+        if(!sigOk) return json({ok:false, error:"bad sig"}, 401);
+        // FIX_SECURITY: сессия живет 7 дней, украденный токен не вечный
+        let _ts = parseInt(parts[1]||"0", 10);
+        if(!_ts || (Date.now()/1000 - _ts) > 86400*7) return json({ok:false, error:"token expired"}, 401);
+        if(String(parts[0]) !== ADMIN_ID) return json({ok:false, error:"not admin"}, 403);
+        let body = await request.json().catch(()=>({}));
         let author = body.author || "";
         let title = body.title || body.tag || "";
         let crew = body.crew || "";
         let photo = body.photo || body.imgUrl || body.image_url || "";
         let comment = body.comment || body.year || "";
         if(!photo) return json({ok:false, error:"no photo"}, 400);
-        let cap = (crew?`👥 ${crew} `:'') + `🎨 ${title} | ${comment}\n👤 ${author}`;
+        let capBase = (crew?`👥 ${crew} `:'') + `🎨 ${title} | ${comment}\n👤 ${author}`;
+        // HASHTAGS FIX 03.12.2026: вернули хештеги, потерянные в FIX_SECURITY
+        // Формат: #CREW #TitleYear #Title, например #SABOR #Sabor2019 #Sabor, #JUST #Just2011 #Just, #HGK #Hgk2018 #Hgk
+        function cleanTag(s){ return String(s||'').replace(/[^A-Za-zА-Яа-яЁё0-9_]/g,''); }
+        let yearSrc = String(body.year || comment || '');
+        let yearMatch = yearSrc.match(/(19|20)\d{2}/);
+        let year = yearMatch ? yearMatch[0] : '';
+        let hCrew = cleanTag(crew).toUpperCase();
+        let hTitle = cleanTag(title);
+        let tagsArr = [];
+        if(hCrew) tagsArr.push('#' + hCrew);
+        if(hTitle && year) tagsArr.push('#' + hTitle + year);
+        if(hTitle) tagsArr.push('#' + hTitle);
+        let tags = [...new Set(tagsArr)].join(' ');
+        let cap = capBase + (tags ? `\n${tags}` : '');
         // helper: sendPhoto с fallback - если Telegram не смог скачать фото по URL, качаем байты в воркере и шлём multipart
         async function sendPhotoTG(chatId, threadId){
           let body0 = {chat_id: chatId, photo: photo, caption: cap};
@@ -206,7 +207,7 @@ export default {
         const msgThread = cb.message?.message_thread_id;
         if(data.startsWith("donate_")){
           const amount = parseInt(data.split("_")[1]);
-          const tiers = {50:{title:"WRITER — RZN", desc:"Бейдж у ника"},150:{title:"BOMBER — RZN", desc:"Цветной ник + без модерации"},300:{title:"KING — RZN", desc:"Приватный архив + стена почёта"},500:{title:"LEGEND — RZN", desc:"Всё + оцифровка плёнок и зин"}};
+          const tiers = {50:{title:"WRITER — RZN", desc:"Бейдж у ника"},150:{title:"BOMBER — RZN", desc:"Цветной ник + без модерации"},300:{title:"KING — 300 ⭐", desc:"Приватный архив + стена почёта"},500:{title:"LEGEND — 500 ⭐", desc:"Всё + оцифровка плёнок и зин"}};
           const t = tiers[amount] || tiers[50];
           await api("answerCallbackQuery", {callback_query_id: cb.id, text: `Счёт на ${amount} ⭐`});
           let inv = {chat_id: chatId, title: `${t.title} — Поддержка`, description: t.desc, payload: data, currency:"XTR", prices:[{label:"Поддержка", amount}]};
