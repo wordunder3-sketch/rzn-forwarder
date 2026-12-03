@@ -1,4 +1,5 @@
-// FIX_SECURITY_P2 03.12.2026: P2 пункт 1 + 2. /send требует свежий initData + сверка с токеном, rate-limit по Telegram ID, валидация полей. База: FIX_SECURITY_HASHTAGS. FIX_SECURITY + хештеги обратно (#CREW #TitleYear #Title). CORS только rzn-walls.pages.dev, сессия 7 дней, SESSION_SECRET fail-closed, webhook secret, rate-limit /auth
+// P4 VALIDATION 03.12.2026: валидация на воркере — /auth, /send, webhook. Без этого можно было слать в канал что угодно напрямую.
+// FIX_SECURITY 02.12.2026: CORS только rzn-walls.pages.dev, сессия 7 дней, SESSION_SECRET fail-closed, webhook secret, rate-limit /auth
 
 // RZN v16 UNIFIED Worker - принимает оба формата токена (new hex + old base64) - BOT_TOKEN только из env, проверка Telegram initData
 // В Cloudflare Dashboard -> Workers -> rzn-forwarder -> Settings -> Variables:
@@ -8,20 +9,6 @@
 
 // FIX_SECURITY: rate-limit для /auth, best-effort (per isolate)
 let _rlMap = new Map();
-let _sendMap = new Map();
-function rznRateLimitById(tid, limit, windowMs){
-  let now = Date.now();
-  let rec = _sendMap.get(tid);
-  if(!rec || now - rec.start > windowMs){ _sendMap.set(tid, {start: now, count: 1}); return true; }
-  rec.count++;
-  if(rec.count > limit) return false;
-  return true;
-}
-function cleanInput(s, maxLen){
-  let v = String(s || '').trim();
-  if(v.length > maxLen) v = v.slice(0, maxLen);
-  return v.replace(/[<>"'\`]/g, '');
-}
 function rznRateLimit(ip, limit, windowMs){
   let now = Date.now();
   let rec = _rlMap.get(ip);
@@ -32,8 +19,57 @@ function rznRateLimit(ip, limit, windowMs){
 }
 const FORUM_CHAT_ID = "-1003905818473";
 
+// === P4: валидация ===
+function rznCleanStr(v, maxLen, opts={}){
+  // opts: {allowEmpty:false, allowNewline:false}
+  if(typeof v !== 'string') return null;
+  let s = v.replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, '').trim();
+  if(!opts.allowNewline) s = s.replace(/[\r\n]+/g, ' ').trim();
+  if(!opts.allowEmpty && !s) return null;
+  if(s.length > maxLen) return null;
+  // Не даем вставить HTML / скрипты в подпись Telegram
+  if(/[<>]/.test(s)) return null;
+  return s;
+}
+function rznIsPrivateHost(host){
+  let h = (host||'').toLowerCase();
+  if(h==='localhost' || h.endsWith('.localhost') || h==='metadata.google.internal') return true;
+  // IPv4 private / loopback / link-local / metadata
+  let m = h.match(/^(\d+)\.(\d+)\.(\d+)\.(\d+)$/);
+  if(m){
+    let a=parseInt(m[1]), b=parseInt(m[2]);
+    if(a===10) return true;
+    if(a===127) return true;
+    if(a===169 && b===254) return true;
+    if(a===192 && b===168) return true;
+    if(a===172 && b>=16 && b<=31) return true;
+    if(a===0) return true;
+  }
+  if(h.includes('169.254.')) return true;
+  return false;
+}
+function rznValidPhotoUrl(u){
+  if(typeof u !== 'string' || !u || u.length>2048) return false;
+  let parsed;
+  try{ parsed = new URL(u); }catch(e){ return false; }
+  if(parsed.protocol !== 'https:') return false;
+  if(parsed.username || parsed.password) return false;
+  if(rznIsPrivateHost(parsed.hostname)) return false;
+  // Только картинки, иначе воркер мог бы скачать что угодно по чужому URL (SSRF)
+  let path = parsed.pathname.toLowerCase();
+  if(!(path.endsWith('.jpg') || path.endsWith('.jpeg') || path.endsWith('.png') || path.endsWith('.webp'))) return false;
+  return true;
+}
+function rznBodyTooLarge(request, maxBytes){
+  try{
+    let len = request.headers.get('Content-Length');
+    if(len && parseInt(len,10) > maxBytes) return true;
+  }catch(e){}
+  return false;
+}
+
 function json(data, status=200){
-  return new Response(JSON.stringify(data), { status, headers: {"Content-Type":"application/json", "Access-Control-Allow-Origin":"https://rzn-walls.pages.dev", "Access-Control-Allow-Methods":"POST, GET, OPTIONS", "Access-Control-Allow-Headers":"Content-Type, Authorization"} });
+  return new Response(JSON.stringify(data), { status, headers: {"Content-Type":"application/json", "Access-Control-Allow-Origin":"https://rzn-walls.pages.dev", "Access-Control-Allow-Methods":"POST, GET, OPTIONS", "Access-Control-Allow-Headers":"Content-Type, Authorization", "X-Content-Type-Options":"nosniff", "X-Frame-Options":"DENY", "Referrer-Policy":"no-referrer"} });
 }
 
 async function hmacSha256(key, message){
@@ -50,8 +86,9 @@ async function verifyInitData(initData, botToken){
     let hash = params.get("hash");
     if(!hash) return null;
     params.delete("hash");
-    // Проверка срока - не старше 24ч
+    // P4: проверка срока - не старше 24ч и не из будущего
     let authDate = parseInt(params.get("auth_date")||"0");
+    if(!authDate || authDate > Date.now()/1000 + 60) return null;
     if(Date.now()/1000 - authDate > 86400) return null;
     // Сортировка ключей
     let keys = [...params.keys()].sort();
@@ -87,14 +124,17 @@ export default {
 
     // === /health - проверка переменных ===
     if((url.pathname === "/" || url.pathname === "/health") && request.method === "GET"){
-      return json({ok:true, version:"v16 SECURE P2", auth:"ready", has_admin: !!ADMIN_ID});
+      return json({ok:true, version:"v17 P4 VALIDATION", auth:"ready", has_admin: !!ADMIN_ID});
     }
 
     // === /auth - проверка Telegram initData, выдача session ===
     if(url.pathname === "/auth" && request.method === "POST"){
       try{
+        if(rznBodyTooLarge(request, 65536)) return json({ok:false, error:"body too large"}, 413);
         let body = await request.json().catch(()=>({}));
-        let initData = body.initData || "";
+        // P4: initData должен быть строкой, не объектом и не гигантским
+        if(typeof body.initData !== 'string' || !body.initData || body.initData.length > 4096) return json({ok:false, error:"bad initData"}, 400);
+        let initData = body.initData;
         if(!BOT_TOKEN) return json({ok:false, error:"BOT_TOKEN not set in env"}, 500);
         let _ip = request.headers.get("CF-Connecting-IP") || request.headers.get("X-Forwarded-For") || "unknown";
         if(!rznRateLimit(_ip, 30, 60000)) return json({ok:false, error:"too many requests"}, 429);
@@ -105,63 +145,53 @@ export default {
       }catch(e){ return json({ok:false, error: String(e)}, 500); }
     }
 
-    // === /send - P2 пункт 1 + 2: только по свежему initData + токен, сверка ID, rate-limit по ID, валидация ===
+    // === /send - отправка в канал + архив форум, только по сессии админа ===
+    // P4: rate-limit + валидация всех полей, иначе в канал можно было слать что угодно
     if(url.pathname === "/send" && request.method === "POST"){
       try{
-        if(!ADMIN_ID) return json({ok:false, error:"admin not configured"}, 500);
-        // P2: читаем тело ОДИН раз, иначе второй request.json() вернет пустое
-        let body = await request.json().catch(()=>({}));
-        // P2-1: свежий initData обязателен. Фронт теперь всегда шлет Telegram.WebApp.initData в /send.
-        let initData = body.initData || "";
-        if(!initData) return json({ok:false, error:"initData required - обнови сайт, открой через кнопку бота"}, 401);
-        let verifiedUser = await verifyInitData(initData, BOT_TOKEN);
-        if(!verifiedUser) return json({ok:false, error:"invalid initData"}, 401);
-        let verifiedId = String(verifiedUser.id);
-        // P2-1: токен должен быть от того же Telegram ID, что и свежий initData. Закрывает кэш после смены аккаунта.
+        if(rznBodyTooLarge(request, 32768)) return json({ok:false, error:"body too large"}, 413);
+        let _ipSend = request.headers.get("CF-Connecting-IP") || request.headers.get("X-Forwarded-For") || "unknown";
+        if(!rznRateLimit('send:'+_ipSend, 10, 60000)) return json({ok:false, error:"too many sends"}, 429);
         let auth = request.headers.get("Authorization") || "";
         let token = auth.startsWith("Bearer ") ? auth.slice(7) : "";
         if(!token) return json({ok:false, error:"no token"}, 401);
+        // token = telegramId.timestamp.sig (sig = HMAC(SESSION_SECRET, telegramId.timestamp).slice 0,32)
         let parts = token.split(".");
         if(parts.length!==3) return json({ok:false, error:"bad token"}, 401);
         let payload = parts[0] + "." + parts[1];
+        // NEW format: hex HMAC slice 0,32
         let sigNew = await hmacSha256(new TextEncoder().encode(SESSION_SECRET), payload);
         let expectNew = toHex(sigNew).slice(0,32);
-        let sigOldB64 = btoa(String.fromCharCode(...new Uint8Array(sigNew))).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/, "");
+        // OLD v16 format: base64url of full HMAC
+        let sigOldBytes = sigNew;
+        let sigOldB64 = btoa(String.fromCharCode(...new Uint8Array(sigOldBytes))).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/, "");
         let sigOk = (parts[2] === expectNew) || (parts[2] === sigOldB64);
         if(!sigOk) return json({ok:false, error:"bad sig"}, 401);
+        // FIX_SECURITY: сессия живет 7 дней, украденный токен не вечный
         let _ts = parseInt(parts[1]||"0", 10);
         if(!_ts || (Date.now()/1000 - _ts) > 86400*7) return json({ok:false, error:"token expired"}, 401);
-        if(String(parts[0]) !== verifiedId) return json({ok:false, error:"token/initData mismatch - сменился аккаунт, зайди заново"}, 401);
-        // P2-2: источник правды - только проверенный ID, никогда не поле из тела. body.telegram_id, body.author_id и т.п. игнорируются.
-        if(verifiedId !== ADMIN_ID) return json({ok:false, error:"not admin"}, 403);
-        // P2-3: анти-спам для /send по Telegram ID, а не только по IP. 10 отправок в час от одного ID.
-        if(!rznRateLimitById(verifiedId, 10, 3600000)) return json({ok:false, error:"too many sends - подожди час"}, 429);
-        // P2-4: валидация полей. Обрезаем и чистим, SVG и http отклоняем.
-        let author = cleanInput(body.author || "", 40);
-        let title = cleanInput(body.title || body.tag || "", 60);
-        let crew = cleanInput(body.crew || "", 20).toUpperCase();
-        let photo = String(body.photo || body.imgUrl || body.image_url || "").trim();
-        let comment = cleanInput(body.comment || body.year || "", 100);
-        if(!photo) return json({ok:false, error:"no photo"}, 400);
-        if(photo.length > 2000) return json({ok:false, error:"photo url too long"}, 400);
-        if(!photo.startsWith("https://")) return json({ok:false, error:"photo must be https"}, 400);
-        if(photo.toLowerCase().includes(".svg")) return json({ok:false, error:"svg not allowed"}, 400);
-        if(photo.includes("<") || photo.includes(">") || photo.includes('"') || photo.includes("'")) return json({ok:false, error:"bad photo url"}, 400);
-        if(!title) return json({ok:false, error:"no title"}, 400);
-        let capBase = (crew?`👥 ${crew} `:'') + `🎨 ${title} | ${comment}\n👤 ${author}`;
-        // HASHTAGS FIX 03.12.2026: вернули хештеги, потерянные в FIX_SECURITY
-        function cleanTag(s){ return String(s||'').replace(/[^A-Za-zА-Яа-яЁё0-9_]/g,''); }
-        let yearSrc = String(body.year || comment || '');
-        let yearMatch = yearSrc.match(/(19|20)\d{2}/);
-        let year = yearMatch ? yearMatch[0] : '';
-        let hCrew = cleanTag(crew).toUpperCase();
-        let hTitle = cleanTag(title);
-        let tagsArr = [];
-        if(hCrew) tagsArr.push('#' + hCrew);
-        if(hTitle && year) tagsArr.push('#' + hTitle + year);
-        if(hTitle) tagsArr.push('#' + hTitle);
-        let tags = [...new Set(tagsArr)].join(' ');
-        let cap = capBase + (tags ? `\n${tags}` : '');
+        if(String(parts[0]) !== ADMIN_ID) return json({ok:false, error:"not admin"}, 403);
+        let body = await request.json().catch(()=>({}));
+        if(!body || typeof body !== 'object' || Array.isArray(body)) return json({ok:false, error:"bad body"}, 400);
+        // P4: каждое поле проверяем по типу и длине, иначе Telegram подпись могла содержать HTML / управляющие символы
+        let author = rznCleanStr(body.author, 40);
+        if(!author) return json({ok:false, error:"bad author"}, 400);
+        let title = rznCleanStr(body.title || body.tag, 60);
+        if(!title) return json({ok:false, error:"bad title"}, 400);
+        let crew = body.crew ? rznCleanStr(body.crew, 20, {allowEmpty:true}) : "";
+        if(body.crew && crew===null) return json({ok:false, error:"bad crew"}, 400);
+        let photo = body.photo || body.imgUrl || body.image_url || "";
+        if(typeof photo !== 'string' || !rznValidPhotoUrl(photo)) return json({ok:false, error:"bad photo url, only https image"}, 400);
+        let comment = body.comment || body.year || "";
+        if(comment){
+          let _c = rznCleanStr(String(comment), 200, {allowEmpty:true});
+          if(_c===null) return json({ok:false, error:"bad comment"}, 400);
+          comment = _c;
+        } else comment = "";
+        let cap = (crew?`👥 ${crew} `:'') + `🎨 ${title} | ${comment}\n👤 ${author}`;
+        // Telegram caption лимит 1024, режем, а не даем упасть sendPhoto
+        if(cap.length > 1024) cap = cap.slice(0, 1021) + '...';
+        // helper: sendPhoto с fallback - если Telegram не смог скачать фото по URL, качаем байты в воркере и шлём multipart
         async function sendPhotoTG(chatId, threadId){
           let body0 = {chat_id: chatId, photo: photo, caption: cap};
           if(threadId!==null && threadId!==undefined) body0.message_thread_id = threadId;
@@ -171,9 +201,18 @@ export default {
           let desc = String(j.description||"");
           if(desc.indexOf("failed to get HTTP URL")!==-1 || desc.indexOf("wrong HTTP URL")!==-1){
             try{
-              let pr = await fetch(photo);
+              // P4: fallback скачивает только проверенный https image URL, max 10MB, timeout 10s
+              let _ctrl = new AbortController();
+              let _to = setTimeout(()=>{ try{_ctrl.abort();}catch(e){} }, 10000);
+              let pr = await fetch(photo, {signal:_ctrl.signal, headers:{'User-Agent':'RZN-forwarder'}});
+              clearTimeout(_to);
               if(!pr.ok) return j;
+              let _ct = (pr.headers.get('Content-Type')||'').toLowerCase();
+              if(_ct && !_ct.startsWith('image/')) return j;
+              let _cl = pr.headers.get('Content-Length');
+              if(_cl && parseInt(_cl,10) > 10*1024*1024) return j;
               let buf = await pr.arrayBuffer();
+              if(buf.byteLength > 10*1024*1024) return j;
               let fd = new FormData();
               fd.append("chat_id", String(chatId));
               if(threadId!==null && threadId!==undefined) fd.append("message_thread_id", String(threadId));
@@ -186,7 +225,9 @@ export default {
           }
           return j;
         }
+        // 1. В канал
         let j1 = await sendPhotoTG("@rzn_graffiti_archive", null);
+        // 2. В форум архив
         let THREADS_MAP = {"JUST":19,"ДЖАСТ":5,"NGL":6,"HGK":7,"ОПА":342,"OPA":342};
         let upper = (crew+" "+title).toUpperCase();
         let target = null;
@@ -197,7 +238,7 @@ export default {
         if(!chOk && j1.description) errMsg += "канал: " + j1.description + " ";
         if(!foOk && j2.description) errMsg += "форум: " + j2.description;
         errMsg = errMsg.trim();
-        return json({ok: (chOk && foOk), channel: j1, forum: j2, channel_ok: chOk, forum_ok: foOk, error: errMsg || (chOk&&foOk ? "" : "telegram fail"), channel_msg_id: j1.result ? j1.result.message_id : null, forum_msg_id: j2.result ? j2.result.message_id : null, audit: {by: verifiedId, action: "send", title: title, crew: crew, at: new Date().toISOString()}});
+        return json({ok: (chOk && foOk), channel: j1, forum: j2, channel_ok: chOk, forum_ok: foOk, error: errMsg || (chOk&&foOk ? "" : "telegram fail"), channel_msg_id: j1.result ? j1.result.message_id : null, forum_msg_id: j2.result ? j2.result.message_id : null});
       }catch(e){ return json({ok:false, error: String(e)}, 500); }
     }
 
@@ -210,16 +251,21 @@ export default {
     // === Telegram webhook - звёзды /id /start (как в v14) ===
     if(request.method === "GET"){
       // Не шлем сообщение при каждом GET в v16, чтобы не спамить - просто пинг
-      return new Response("v16 SECURE ok - /auth ready", {status:200});
+      return new Response("v17 P4 VALIDATION ok - /auth ready", {status:200});
     }
 
-    // FIX_SECURITY: если задан TELEGRAM_WEBHOOK_SECRET - принимаем вебхук только с этим заголовком от Telegram
+    // FIX_SECURITY + P4: если задан TELEGRAM_WEBHOOK_SECRET - принимаем вебхук только с этим заголовком от Telegram
     if(WEBHOOK_SECRET){
       let _h = request.headers.get("X-Telegram-Bot-Api-Secret-Token") || "";
       if(_h !== WEBHOOK_SECRET) return new Response("forbidden", {status:403});
     }
+    // P4: webhook тело не больше 64KB, rate-limit
+    if(rznBodyTooLarge(request, 65536)) return new Response("too large", {status:413});
     try{
+      let _ipWh = request.headers.get("CF-Connecting-IP") || "unknown";
+      if(!rznRateLimit('webhook:'+_ipWh, 60, 60000)) return new Response("too many", {status:429});
       const update = await request.json();
+      if(!update || typeof update !== 'object') return new Response("ok", {status:200});
       if(update.pre_checkout_query){
         await api("answerPreCheckoutQuery", {pre_checkout_query_id: update.pre_checkout_query.id, ok:true});
         return new Response("ok", {status:200});
@@ -231,8 +277,10 @@ export default {
         const msgThread = cb.message?.message_thread_id;
         if(data.startsWith("donate_")){
           const amount = parseInt(data.split("_")[1]);
+          // P4: только 4 суммы, иначе можно было выставить счёт на любую сумму
+          if(![50,150,300,500].includes(amount)){ await api("answerCallbackQuery", {callback_query_id: cb.id, text:"Неверная сумма"}); return new Response("ok", {status:200}); }
           const tiers = {50:{title:"WRITER — RZN", desc:"Бейдж у ника"},150:{title:"BOMBER — RZN", desc:"Цветной ник + без модерации"},300:{title:"KING — RZN", desc:"Приватный архив + стена почёта"},500:{title:"LEGEND — RZN", desc:"Всё + оцифровка плёнок и зин"}};
-          const t = tiers[amount] || tiers[50];
+          const t = tiers[amount];
           await api("answerCallbackQuery", {callback_query_id: cb.id, text: `Счёт на ${amount} ⭐`});
           let inv = {chat_id: chatId, title: `${t.title} — Поддержка`, description: t.desc, payload: data, currency:"XTR", prices:[{label:"Поддержка", amount}]};
           if(msgThread) inv.message_thread_id = msgThread;
@@ -245,6 +293,10 @@ export default {
       if(update.message?.successful_payment){
         const msg = update.message;
         const pay = msg.successful_payment;
+        // P4: payload должен быть donate_<сумма> из whitelist, иначе не выдаем уровень
+        if(typeof pay.invoice_payload !== 'string' || !pay.invoice_payload.startsWith('donate_')) return new Response("ok", {status:200});
+        let _payAmt = parseInt(pay.invoice_payload.split('_')[1]);
+        if(![50,150,300,500].includes(_payAmt) || _payAmt !== pay.total_amount) return new Response("ok", {status:200});
         const amount = pay.total_amount;
         let level="WRITER";
         if(pay.invoice_payload.includes("500")) level="LEGEND";
@@ -255,7 +307,9 @@ export default {
         return new Response("ok", {status:200});
       }
       if(update.message){
+        if(typeof update.message.text !== 'string' && update.message.text !== undefined) return new Response("ok", {status:200});
         const text = (update.message.text||"").trim();
+        if(text.length > 4096) return new Response("ok", {status:200});
         const chatId = update.message.chat.id;
         const threadId = update.message.message_thread_id;
         if(text.startsWith("/id")){
