@@ -4,3 +4,5 @@ compatibility_date = "2024-11-01"
 compatibility_flags = ["nodejs_compat"]
 [vars]
 ADMIN_TELEGRAM_ID = "517884628"
+SUPABASE_URL = "https://ynxmrqlsersceaonwnla.supabase.co"
+SUPABASE_PROJECT_URL = "https://ynxmrqlsersceaonwnla.supabase.co"
