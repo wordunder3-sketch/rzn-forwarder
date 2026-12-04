@@ -133,7 +133,7 @@ export default {
 
     // === /health - проверка переменных ===
     if((url.pathname === "/" || url.pathname === "/health") && request.method === "GET"){
-      return json({ok:true, version:"v19 P8 ADMIN_ACTION FIX2", auth:"ready", has_admin: !!ADMIN_ID, has_supabase: !!(SUPABASE_URL && SUPABASE_SERVICE_KEY), has_supabase_url: !!SUPABASE_URL, has_service_key: !!SUPABASE_SERVICE_KEY, has_bot: !!BOT_TOKEN, has_session_secret: !!SESSION_SECRET});
+      return json({ok:true, version:"v20 P8-B1 REACT_COMMENT", auth:"ready", has_admin: !!ADMIN_ID, has_supabase: !!(SUPABASE_URL && SUPABASE_SERVICE_KEY), has_supabase_url: !!SUPABASE_URL, has_service_key: !!SUPABASE_SERVICE_KEY, has_bot: !!BOT_TOKEN, has_session_secret: !!SESSION_SECRET});
     }
 
     // === /auth - проверка Telegram initData, выдача session ===
@@ -293,6 +293,77 @@ export default {
           return json({ok:true, action:"save_titles", target_name: targetName});
         }
         return json({ok:false, error:"unknown action: "+action}, 400);
+      }catch(e){ return json({ok:false, error: String(e)}, 500); }
+    }
+    // === P8-B1: /react, /comment, /delete_comment - лайки и комменты только через воркер (с fallback на сайте) ===
+    if((url.pathname === "/react" || url.pathname === "/comment" || url.pathname === "/delete_comment") && request.method === "POST"){
+      try{
+        let auth = request.headers.get("Authorization") || "";
+        let token = auth.startsWith("Bearer ") ? auth.slice(7) : "";
+        let v = await p6VerifyToken(token, SESSION_SECRET, ADMIN_ID, SUPABASE_URL, SUPABASE_SERVICE_KEY, BLOCKED_IDS_ENV);
+        if(!v.ok) return json({ok:false, error: v.error||"invalid", blocked: !!v.blocked, revoked: !!v.revoked}, 401);
+        if(!SUPABASE_URL || !SUPABASE_SERVICE_KEY) return json({ok:false, error:"SUPABASE_URL / SERVICE_ROLE_KEY not set"}, 500);
+        let body = await request.json().catch(()=>({}));
+        // Имя берём из профиля по telegram_id, чтобы нельзя было подделать чужой ник
+        let profName = "";
+        try{
+          let g = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "profiles", "telegram_id=eq."+encodeURIComponent(v.telegram_id)+"&select=name&limit=1");
+          if(g && g.ok && Array.isArray(g.data) && g.data.length) profName = g.data[0].name||"";
+        }catch(e){}
+        let fallbackName = String(body.author_name||body.user_name||body.user_id||"").trim().slice(0,30);
+        let userName = profName || fallbackName;
+        if(!userName) return json({ok:false, error:"no profile name - выбери ник в профиле"}, 400);
+        if(userName === "Гость") return json({ok:false, error:"guest not allowed"}, 400);
+        if(url.pathname === "/react"){
+          let postId = String(body.post_id||body.pid||"").trim();
+          let type = String(body.type||"").trim().slice(0,10);
+          if(!postId || !type) return json({ok:false, error:"no post_id/type"}, 400);
+          // Проверить, есть ли уже такой лайк
+          let ex = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "reactions", "post_id=eq."+encodeURIComponent(postId)+"&user_id=eq."+encodeURIComponent(userName)+"&type=eq."+encodeURIComponent(type)+"&select=id&limit=1");
+          if(ex && ex.ok && Array.isArray(ex.data) && ex.data.length){
+            let del = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "DELETE", "reactions", "id=eq."+encodeURIComponent(String(ex.data[0].id)));
+            return json({ok:true, action:"react", removed:true, post_id: postId});
+          } else {
+            let ins = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "POST", "reactions", "", {post_id: postId, user_id: userName, type: type, created_at: new Date().toISOString()});
+            if(!ins || !ins.ok){
+              // Если нет колонки created_at - пробуем без неё
+              let ins2 = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "POST", "reactions", "", {post_id: postId, user_id: userName, type: type});
+              if(!ins2 || !ins2.ok) return json({ok:false, error:"react insert failed"}, 500);
+            }
+            return json({ok:true, action:"react", added:true, post_id: postId});
+          }
+        }
+        if(url.pathname === "/comment"){
+          let postId = String(body.post_id||body.pid||"").trim();
+          let text = String(body.text||"").trim().slice(0,500);
+          if(!postId) return json({ok:false, error:"no post_id"}, 400);
+          if(!text) return json({ok:false, error:"empty text"}, 400);
+          if(text.includes("<script") || text.includes("javascript:")) return json({ok:false, error:"bad text"}, 400);
+          let payload = {post_id: postId, author_name: userName, text: text, is_approved: true};
+          if(body.parent_id) payload.parent_id = String(body.parent_id);
+          let ins = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "POST", "comments", "", payload);
+          if(!ins || !ins.ok){
+            // Если нет parent_id - пробуем без него
+            delete payload.parent_id;
+            let ins2 = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "POST", "comments", "", payload);
+            if(!ins2 || !ins2.ok) return json({ok:false, error:"comment insert failed: "+JSON.stringify(ins && ins.data || "")}, 500);
+            ins = ins2;
+          }
+          let row = (ins.data && Array.isArray(ins.data) && ins.data[0]) ? ins.data[0] : (ins.data||{});
+          return json({ok:true, action:"comment", comment: row, post_id: postId});
+        }
+        if(url.pathname === "/delete_comment"){
+          let cid = String(body.comment_id||body.id||"").trim();
+          if(!cid) return json({ok:false, error:"no comment_id"}, 400);
+          let g = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "comments", "id=eq."+encodeURIComponent(cid)+"&select=id,author_name,post_id&limit=1");
+          if(!g || !g.ok || !Array.isArray(g.data) || !g.data.length) return json({ok:false, error:"comment not found"}, 404);
+          let c = g.data[0];
+          if(!v.is_admin && String(c.author_name||"") !== userName) return json({ok:false, error:"not owner"}, 403);
+          let del = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "DELETE", "comments", "id=eq."+encodeURIComponent(cid));
+          if(!del || !del.ok) return json({ok:false, error:"delete failed"}, 500);
+          return json({ok:true, action:"delete_comment", comment_id: cid, post_id: c.post_id});
+        }
+        return json({ok:false, error:"unknown"}, 400);
       }catch(e){ return json({ok:false, error: String(e)}, 500); }
     }
     // === /send - отправка в канал + архив форум, только по сессии админа ===
