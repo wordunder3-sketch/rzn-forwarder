@@ -120,9 +120,9 @@ export default {
     const SESSION_SECRET = env.SESSION_SECRET || "";
     const ADMIN_ID = String(env.ADMIN_TELEGRAM_ID || "");
     const WEBHOOK_SECRET = env.TELEGRAM_WEBHOOK_SECRET || env.WEBHOOK_SECRET || "";
-    const SUPABASE_URL = env.SUPABASE_URL || env.SUPABASE_PROJECT_URL || "";
+    const SUPABASE_URL = env.SUPABASE_URL || env.SUPABASE_PROJECT_URL || env.SUPABASE_API_URL || env.SUPABASE_PROJECT || "";
     // P6 FINAL: принимаем все варианты имени ключа - SERVICE_ROLE_KEY, SUPABASE_SERVICE_ROLE_KEY, SUPABASE_SERVICE_ROLE, SUPABASE_SERVICE_KEY
-    const SUPABASE_SERVICE_KEY = env.SUPABASE_SERVICE_ROLE_KEY || env.SUPABASE_SERVICE_ROLE || env.SERVICE_ROLE_KEY || env.SUPABASE_SERVICE_KEY || "";
+    const SUPABASE_SERVICE_KEY = env.SUPABASE_SERVICE_ROLE_KEY || env.SUPABASE_SERVICE_ROLE || env.SERVICE_ROLE_KEY || env.SUPABASE_SERVICE_KEY || env.SUPABASE_SERVICE || env.SERVICE_ROLE || "";
     const BLOCKED_IDS_ENV = (env.BLOCKED_TELEGRAM_IDS || "").split(",").map(s=>s.trim()).filter(Boolean);
 
     if(request.method === "OPTIONS") return new Response(null, {status:204, headers:{"Access-Control-Allow-Origin":"https://rzn-walls.pages.dev", "Access-Control-Allow-Methods":"POST, GET, OPTIONS", "Access-Control-Allow-Headers":"Content-Type, Authorization", "Access-Control-Max-Age":"86400"}});
@@ -133,7 +133,7 @@ export default {
 
     // === /health - проверка переменных ===
     if((url.pathname === "/" || url.pathname === "/health") && request.method === "GET"){
-      return json({ok:true, version:"v19 P8 ADMIN_ACTION", auth:"ready", has_admin: !!ADMIN_ID, has_supabase: !!(SUPABASE_URL && SUPABASE_SERVICE_KEY), has_bot: !!BOT_TOKEN, has_session_secret: !!SESSION_SECRET});
+      return json({ok:true, version:"v19 P8 ADMIN_ACTION FIX2", auth:"ready", has_admin: !!ADMIN_ID, has_supabase: !!(SUPABASE_URL && SUPABASE_SERVICE_KEY), has_supabase_url: !!SUPABASE_URL, has_service_key: !!SUPABASE_SERVICE_KEY, has_bot: !!BOT_TOKEN, has_session_secret: !!SESSION_SECRET});
     }
 
     // === /auth - проверка Telegram initData, выдача session ===
@@ -227,7 +227,7 @@ export default {
         let v = await p6VerifyToken(token, SESSION_SECRET, ADMIN_ID, SUPABASE_URL, SUPABASE_SERVICE_KEY, BLOCKED_IDS_ENV);
         if(!v.ok) return json({ok:false, error: v.error||"invalid", blocked: !!v.blocked, revoked: !!v.revoked}, 401);
         if(!v.is_admin) return json({ok:false, error:"not admin"}, 403);
-        if(!SUPABASE_URL || !SUPABASE_SERVICE_KEY) return json({ok:false, error:"SUPABASE_URL / SERVICE_ROLE_KEY not set"}, 500);
+        if(!SUPABASE_URL || !SUPABASE_SERVICE_KEY) return json({ok:false, error:"SUPABASE_URL / SERVICE_ROLE_KEY not set - в Cloudflare -> rzn-forwarder -> Settings -> Variables нет SUPABASE_URL или SERVICE_ROLE_KEY"}, 500);
         let body = await request.json().catch(()=>({}));
         let action = String(body.action||"").trim();
         let postId = String(body.post_id||body.id||"").trim();
