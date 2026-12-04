@@ -1,4 +1,4 @@
-// FIX_SECURITY P6 04.12.2026: + отзыв сессий и блок по Telegram ID (blocked_users / revoked_sessions в Supabase, fallback BLOCKED_TELEGRAM_IDS в env). /check, /block, /unblock, /revoke, /list_blocked. /auth и /send проверяют блок. Исправлен WEBHOOK_SECRET (раньше был не определён).
+// P6 FINAL 04.12.2026: блок по Telegram ID + отзыв сессий. БЛОК НЕ УДАЛЯЕТ профиль/ник/работы/XP - только замок. Разблок возвращает тот же профиль. (blocked_users / revoked_sessions в Supabase, fallback BLOCKED_TELEGRAM_IDS в env). /check, /block, /unblock, /revoke, /list_blocked. /auth и /send проверяют блок. Исправлен WEBHOOK_SECRET (раньше был не определён).
 
 // RZN v16 UNIFIED Worker - принимает оба формата токена (new hex + old base64) - BOT_TOKEN только из env, проверка Telegram initData
 // В Cloudflare Dashboard -> Workers -> rzn-forwarder -> Settings -> Variables:
@@ -51,6 +51,7 @@ async function verifyInitData(initData, botToken){
     return user; // {id, first_name, username, ...}
   }catch(e){ return null; }
 }
+
 
 // === P6: Supabase helpers для блока и отзыва сессий ===
 async function sbRest(sbUrl, sbKey, method, table, query, body){
@@ -119,8 +120,9 @@ export default {
     const SESSION_SECRET = env.SESSION_SECRET || "";
     const ADMIN_ID = String(env.ADMIN_TELEGRAM_ID || "");
     const WEBHOOK_SECRET = env.TELEGRAM_WEBHOOK_SECRET || env.WEBHOOK_SECRET || "";
-    const SUPABASE_URL = env.SUPABASE_URL || "";
-    const SUPABASE_SERVICE_KEY = env.SUPABASE_SERVICE_ROLE_KEY || env.SUPABASE_SERVICE_ROLE || "";
+    const SUPABASE_URL = env.SUPABASE_URL || env.SUPABASE_PROJECT_URL || "";
+    // P6 FINAL: принимаем все варианты имени ключа - SERVICE_ROLE_KEY, SUPABASE_SERVICE_ROLE_KEY, SUPABASE_SERVICE_ROLE, SUPABASE_SERVICE_KEY
+    const SUPABASE_SERVICE_KEY = env.SUPABASE_SERVICE_ROLE_KEY || env.SUPABASE_SERVICE_ROLE || env.SERVICE_ROLE_KEY || env.SUPABASE_SERVICE_KEY || "";
     const BLOCKED_IDS_ENV = (env.BLOCKED_TELEGRAM_IDS || "").split(",").map(s=>s.trim()).filter(Boolean);
 
     if(request.method === "OPTIONS") return new Response(null, {status:204, headers:{"Access-Control-Allow-Origin":"https://rzn-walls.pages.dev", "Access-Control-Allow-Methods":"POST, GET, OPTIONS", "Access-Control-Allow-Headers":"Content-Type, Authorization", "Access-Control-Max-Age":"86400"}});
@@ -131,7 +133,7 @@ export default {
 
     // === /health - проверка переменных ===
     if((url.pathname === "/" || url.pathname === "/health") && request.method === "GET"){
-      return json({ok:true, version:"v17 P6 FIX2 CHECK-INSERT", auth:"ready", has_admin: !!ADMIN_ID});
+      return json({ok:true, version:"v18 P6 FINAL", auth:"ready", has_admin: !!ADMIN_ID, has_supabase: !!(SUPABASE_URL && SUPABASE_SERVICE_KEY), has_bot: !!BOT_TOKEN, has_session_secret: !!SESSION_SECRET});
     }
 
     // === /auth - проверка Telegram initData, выдача session ===
@@ -151,6 +153,7 @@ export default {
         let isAdmin = String(user.id)===ADMIN_ID; return json({ok:true, telegram_id: String(user.id), first_name: user.first_name||"", username: user.username||"", is_admin: isAdmin, isAdmin: isAdmin, session_token: token, token: token});
       }catch(e){ return json({ok:false, error: String(e)}, 500); }
     }
+
 
     // === P6: /check - проверка живой сессии (блок / отзыв / просрочка) ===
     if(url.pathname === "/check" && request.method === "POST"){
@@ -187,7 +190,7 @@ export default {
         let targetId = String(body.telegram_id || body.target_id || body.tid || "").trim();
         if(!targetId) return json({ok:false, error:"no telegram_id"}, 400);
         if(targetId === String(ADMIN_ID)) return json({ok:false, error:"cannot block admin"}, 400);
-        if(!SUPABASE_URL || !SUPABASE_SERVICE_KEY) return json({ok:false, error:"SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY not set in Worker. Добавь их в Cloudflare -> Workers -> rzn-forwarder -> Settings -> Variables, либо добавь ID в BLOCKED_TELEGRAM_IDS и сделай Redeploy."}, 500);
+        if(!SUPABASE_URL || !SUPABASE_SERVICE_KEY) return json({ok:false, error:"SUPABASE_URL / SERVICE_ROLE_KEY not set in Worker. Добавь в Cloudflare -> Workers -> rzn-forwarder -> Settings -> Variables: SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY (или SERVICE_ROLE_KEY) и сделай Redeploy."}, 500);
         if(url.pathname === "/block"){
           let reason = String(body.reason || "blocked by admin");
           // FIX P6-2: проверяем, что запись реально создалась, иначе был ложный успех
@@ -284,7 +287,7 @@ export default {
     // === Telegram webhook - звёзды /id /start (как в v14) ===
     if(request.method === "GET"){
       // Не шлем сообщение при каждом GET в v16, чтобы не спамить - просто пинг
-      return new Response("v17 P6 FIX2 ok - /auth /check /block ready", {status:200});
+      return new Response("v18 P6 FINAL ok - /auth /check /block ready", {status:200});
     }
 
     // FIX_SECURITY: если задан TELEGRAM_WEBHOOK_SECRET - принимаем вебхук только с этим заголовком от Telegram
