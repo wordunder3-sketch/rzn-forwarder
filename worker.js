@@ -133,7 +133,7 @@ export default {
 
     // === /health - проверка переменных ===
     if((url.pathname === "/" || url.pathname === "/health") && request.method === "GET"){
-      return json({ok:true, version:"v18 P6 FINAL", auth:"ready", has_admin: !!ADMIN_ID, has_supabase: !!(SUPABASE_URL && SUPABASE_SERVICE_KEY), has_bot: !!BOT_TOKEN, has_session_secret: !!SESSION_SECRET});
+      return json({ok:true, version:"v19 P8 ADMIN_ACTION", auth:"ready", has_admin: !!ADMIN_ID, has_supabase: !!(SUPABASE_URL && SUPABASE_SERVICE_KEY), has_bot: !!BOT_TOKEN, has_session_secret: !!SESSION_SECRET});
     }
 
     // === /auth - проверка Telegram initData, выдача session ===
@@ -219,6 +219,82 @@ export default {
       }catch(e){ return json({ok:false, error: String(e)}, 500); }
     }
 
+    // === P8: /admin_action - все админ-действия только через воркер, не напрямую в базу ===
+    if(url.pathname === "/admin_action" && request.method === "POST"){
+      try{
+        let auth = request.headers.get("Authorization") || "";
+        let token = auth.startsWith("Bearer ") ? auth.slice(7) : "";
+        let v = await p6VerifyToken(token, SESSION_SECRET, ADMIN_ID, SUPABASE_URL, SUPABASE_SERVICE_KEY, BLOCKED_IDS_ENV);
+        if(!v.ok) return json({ok:false, error: v.error||"invalid", blocked: !!v.blocked, revoked: !!v.revoked}, 401);
+        if(!v.is_admin) return json({ok:false, error:"not admin"}, 403);
+        if(!SUPABASE_URL || !SUPABASE_SERVICE_KEY) return json({ok:false, error:"SUPABASE_URL / SERVICE_ROLE_KEY not set"}, 500);
+        let body = await request.json().catch(()=>({}));
+        let action = String(body.action||"").trim();
+        let postId = String(body.post_id||body.id||"").trim();
+        let targetName = String(body.target_name||body.name||"").trim();
+        let audit = async function(a, tt, tid, tn, det){
+          try{ await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "POST", "audit_log", "", {actor_name:"admin", actor_telegram_id: v.telegram_id, action: a, target_type: tt||"", target_id: String(tid||""), target_name: String(tn||""), details: det||{}}); }catch(e){}
+        };
+        if(action === "approve_post"){
+          if(!postId) return json({ok:false, error:"no post_id"}, 400);
+          let r = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "posts", "id=eq."+encodeURIComponent(postId), {is_approved:true});
+          if(!r || !r.ok) return json({ok:false, error:"approve failed: "+JSON.stringify(r && (r.data||r.error) || "")}, 500);
+          await audit("approve_post","post",postId,"",{via:"worker"});
+          return json({ok:true, action:"approve_post", post_id: postId});
+        }
+        if(action === "delete_post"){
+          if(!postId) return json({ok:false, error:"no post_id"}, 400);
+          await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "DELETE", "reactions", "post_id=eq."+encodeURIComponent(postId));
+          await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "DELETE", "profile_saves", "post_id=eq."+encodeURIComponent(postId));
+          let r = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "DELETE", "posts", "id=eq."+encodeURIComponent(postId));
+          if(!r || !r.ok) return json({ok:false, error:"delete failed"}, 500);
+          await audit("delete_post","post",postId,"",{via:"worker"});
+          return json({ok:true, action:"delete_post", post_id: postId});
+        }
+        if(action === "set_legend"){
+          if(!targetName) return json({ok:false, error:"no target_name"}, 400);
+          let title = String(body.title||body.legend_title||"");
+          let g = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "profiles", "name=eq."+encodeURIComponent(targetName)+"&select=id,name&limit=1");
+          if(g && g.ok && Array.isArray(g.data) && g.data.length){
+            let r = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "profiles", "id=eq."+encodeURIComponent(String(g.data[0].id)), {is_legend:true, legend_title:title});
+            if(!r || !r.ok) return json({ok:false, error:"set_legend failed"}, 500);
+          } else {
+            let r = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "POST", "profiles", "", {name:targetName, is_legend:true, legend_title:title, bonus_xp:500});
+            if(!r || !r.ok) return json({ok:false, error:"set_legend insert failed"}, 500);
+          }
+          await audit("set_legend","profile",targetName,targetName,{title, via:"worker"});
+          return json({ok:true, action:"set_legend", target_name: targetName});
+        }
+        if(action === "remove_legend"){
+          if(!targetName) return json({ok:false, error:"no target_name"}, 400);
+          let g = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "profiles", "name=eq."+encodeURIComponent(targetName)+"&select=id&limit=1");
+          if(g && g.ok && Array.isArray(g.data) && g.data.length){
+            await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "profiles", "id=eq."+encodeURIComponent(String(g.data[0].id)), {is_legend:false});
+          }
+          await audit("remove_legend","profile",targetName,targetName,{via:"worker"});
+          return json({ok:true, action:"remove_legend", target_name: targetName});
+        }
+        if(action === "save_titles"){
+          if(!targetName) return json({ok:false, error:"no target_name"}, 400);
+          let list = Array.isArray(body.titles) ? body.titles : [];
+          let main = list.find(function(t){ return t && t.is_main; }) || list[0] || null;
+          let payload = {titles: list};
+          if(main) payload.legend_title = main.text;
+          let g = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "profiles", "name=eq."+encodeURIComponent(targetName)+"&select=id&limit=1");
+          let r = null;
+          if(g && g.ok && Array.isArray(g.data) && g.data.length){
+            r = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "profiles", "id=eq."+encodeURIComponent(String(g.data[0].id)), payload);
+          } else {
+            payload.name = targetName;
+            r = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "POST", "profiles", "", payload);
+          }
+          if(!r || !r.ok) return json({ok:false, error:"save_titles failed"}, 500);
+          await audit("save_titles","profile",targetName,targetName,{via:"worker", count:list.length});
+          return json({ok:true, action:"save_titles", target_name: targetName});
+        }
+        return json({ok:false, error:"unknown action: "+action}, 400);
+      }catch(e){ return json({ok:false, error: String(e)}, 500); }
+    }
     // === /send - отправка в канал + архив форум, только по сессии админа ===
     if(url.pathname === "/send" && request.method === "POST"){
       try{
