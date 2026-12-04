@@ -52,7 +52,6 @@ async function verifyInitData(initData, botToken){
   }catch(e){ return null; }
 }
 
-
 // === P6: Supabase helpers для блока и отзыва сессий ===
 async function sbRest(sbUrl, sbKey, method, table, query, body){
   if(!sbUrl || !sbKey) return null;
@@ -132,7 +131,7 @@ export default {
 
     // === /health - проверка переменных ===
     if((url.pathname === "/" || url.pathname === "/health") && request.method === "GET"){
-      return json({ok:true, version:"v17 P6 REVOCATION", auth:"ready", has_admin: !!ADMIN_ID});
+      return json({ok:true, version:"v17 P6 FIX2 CHECK-INSERT", auth:"ready", has_admin: !!ADMIN_ID});
     }
 
     // === /auth - проверка Telegram initData, выдача session ===
@@ -152,7 +151,6 @@ export default {
         let isAdmin = String(user.id)===ADMIN_ID; return json({ok:true, telegram_id: String(user.id), first_name: user.first_name||"", username: user.username||"", is_admin: isAdmin, isAdmin: isAdmin, session_token: token, token: token});
       }catch(e){ return json({ok:false, error: String(e)}, 500); }
     }
-
 
     // === P6: /check - проверка живой сессии (блок / отзыв / просрочка) ===
     if(url.pathname === "/check" && request.method === "POST"){
@@ -192,18 +190,26 @@ export default {
         if(!SUPABASE_URL || !SUPABASE_SERVICE_KEY) return json({ok:false, error:"SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY not set in Worker. Добавь их в Cloudflare -> Workers -> rzn-forwarder -> Settings -> Variables, либо добавь ID в BLOCKED_TELEGRAM_IDS и сделай Redeploy."}, 500);
         if(url.pathname === "/block"){
           let reason = String(body.reason || "blocked by admin");
-          await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "POST", "blocked_users", "on_conflict=telegram_id", {telegram_id: targetId, reason: reason, blocked_by: v.telegram_id, blocked_by_telegram_id: v.telegram_id});
-          // Отзываем все старые сессии этого юзера
-          await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "POST", "revoked_sessions", "on_conflict=telegram_id", {telegram_id: targetId, reason: "blocked: " + reason});
+          // FIX P6-2: проверяем, что запись реально создалась, иначе был ложный успех
+          let r1 = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "POST", "blocked_users", "on_conflict=telegram_id", {telegram_id: targetId, reason: reason, blocked_by: v.telegram_id, blocked_by_telegram_id: v.telegram_id});
+          if(!r1 || !r1.ok){
+            return json({ok:false, error:"Supabase blocked_users insert failed: " + JSON.stringify(r1 && (r1.data||r1.error||r1.status) || "no response") + ". Проверь: 1) FIX_SECURITY_P6.sql запущен в Supabase, 2) SUPABASE_URL оканчивается на .supabase.co, 3) SERVICE_ROLE_KEY правильный."}, 500);
+          }
+          let r2 = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "POST", "revoked_sessions", "on_conflict=telegram_id", {telegram_id: targetId, reason: "blocked: " + reason});
+          if(!r2 || !r2.ok){
+            return json({ok:false, error:"Supabase revoked_sessions insert failed: " + JSON.stringify(r2 && (r2.data||r2.error||r2.status) || "no response") + ". Блок записан, но отзыв сессий не записан. Запусти FIX_SECURITY_P6.sql."}, 500);
+          }
           return json({ok:true, telegram_id: targetId, blocked:true});
         }
         if(url.pathname === "/unblock"){
-          await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "DELETE", "blocked_users", "telegram_id=eq." + encodeURIComponent(targetId));
+          let ru = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "DELETE", "blocked_users", "telegram_id=eq." + encodeURIComponent(targetId));
+          if(!ru || !ru.ok) return json({ok:false, error:"Supabase unblock failed: " + JSON.stringify(ru && (ru.data||ru.error||ru.status) || "no response")}, 500);
           return json({ok:true, telegram_id: targetId, blocked:false});
         }
         if(url.pathname === "/revoke"){
           let reason = String(body.reason || "revoked by admin");
-          await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "POST", "revoked_sessions", "on_conflict=telegram_id", {telegram_id: targetId, reason: reason});
+          let rr = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "POST", "revoked_sessions", "on_conflict=telegram_id", {telegram_id: targetId, reason: reason});
+          if(!rr || !rr.ok) return json({ok:false, error:"Supabase revoked_sessions insert failed: " + JSON.stringify(rr && (rr.data||rr.error||rr.status) || "no response")}, 500);
           return json({ok:true, telegram_id: targetId, revoked:true});
         }
         return json({ok:false, error:"unknown"}, 400);
@@ -278,7 +284,7 @@ export default {
     // === Telegram webhook - звёзды /id /start (как в v14) ===
     if(request.method === "GET"){
       // Не шлем сообщение при каждом GET в v16, чтобы не спамить - просто пинг
-      return new Response("v17 P6 ok - /auth /check /block ready", {status:200});
+      return new Response("v17 P6 FIX2 ok - /auth /check /block ready", {status:200});
     }
 
     // FIX_SECURITY: если задан TELEGRAM_WEBHOOK_SECRET - принимаем вебхук только с этим заголовком от Telegram
