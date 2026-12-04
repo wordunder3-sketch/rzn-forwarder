@@ -133,7 +133,7 @@ export default {
 
     // === /health - проверка переменных ===
     if((url.pathname === "/" || url.pathname === "/health") && request.method === "GET"){
-      return json({ok:true, version:"v22 P8-B2 CREATE_POST", auth:"ready", has_admin: !!ADMIN_ID, has_supabase: !!(SUPABASE_URL && SUPABASE_SERVICE_KEY), has_supabase_url: !!SUPABASE_URL, has_service_key: !!SUPABASE_SERVICE_KEY, has_bot: !!BOT_TOKEN, has_session_secret: !!SESSION_SECRET});
+      return json({ok:true, version:"v23 P8-C PROFILE_SAVE", auth:"ready", has_admin: !!ADMIN_ID, has_supabase: !!(SUPABASE_URL && SUPABASE_SERVICE_KEY), has_supabase_url: !!SUPABASE_URL, has_service_key: !!SUPABASE_SERVICE_KEY, has_bot: !!BOT_TOKEN, has_session_secret: !!SESSION_SECRET});
     }
 
     // === /auth - проверка Telegram initData, выдача session ===
@@ -486,6 +486,93 @@ export default {
         }
         let row = (ins.data && Array.isArray(ins.data) && ins.data[0]) ? ins.data[0] : (ins.data||{});
         return json({ok:true, action:"create_post", post: row, approved: approved});
+      }catch(e){ return json({ok:false, error: String(e)}, 500); }
+    }
+    // === P8-C: /save_profile и /toggle_save - профиль и закладки через воркер ===
+    if((url.pathname === "/save_profile" || url.pathname === "/toggle_save") && request.method === "POST"){
+      try{
+        let auth = request.headers.get("Authorization") || "";
+        let token = auth.startsWith("Bearer ") ? auth.slice(7) : "";
+        let v = await p6VerifyToken(token, SESSION_SECRET, ADMIN_ID, SUPABASE_URL, SUPABASE_SERVICE_KEY, BLOCKED_IDS_ENV);
+        if(!v.ok) return json({ok:false, error: v.error||"invalid", blocked: !!v.blocked, revoked: !!v.revoked}, 401);
+        if(!SUPABASE_URL || !SUPABASE_SERVICE_KEY) return json({ok:false, error:"SUPABASE_URL / SERVICE_ROLE_KEY not set"}, 500);
+        let body = await request.json().catch(()=>({}));
+        if(url.pathname === "/toggle_save"){
+          let pid = String(body.post_id||body.pid||"").trim();
+          if(!pid) return json({ok:false, error:"no post_id"}, 400);
+          // Имя берём из сайта (myName), fallback из профиля по telegram_id
+          let profN = "";
+          try{ let g = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "profiles", "telegram_id=eq."+encodeURIComponent(v.telegram_id)+"&select=name&limit=1"); if(g && g.ok && Array.isArray(g.data) && g.data.length) profN = g.data[0].name||""; }catch(e){}
+          let actor = String(body.user_name||body.author_name||"").trim().slice(0,50) || profN;
+          if(!actor || actor==="Гость") return json({ok:false, error:"guest not allowed"}, 400);
+          let ex = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "profile_saves", "user_name=eq."+encodeURIComponent(actor)+"&post_id=eq."+encodeURIComponent(pid)+"&select=id&limit=1");
+          if(ex && ex.ok && Array.isArray(ex.data) && ex.data.length){
+            await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "DELETE", "profile_saves", "id=eq."+encodeURIComponent(String(ex.data[0].id)));
+            return json({ok:true, action:"toggle_save", saved:false, post_id: pid});
+          } else {
+            let ins = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "POST", "profile_saves", "", {user_name: actor, post_id: pid});
+            if(!ins || !ins.ok) return json({ok:false, error:"toggle_save failed"}, 500);
+            return json({ok:true, action:"toggle_save", saved:true, post_id: pid});
+          }
+        }
+        // /save_profile
+        let oldName = String(body.old_name||body.author_name||"").trim().slice(0,50);
+        let newName = String(body.new_name||body.name||"").trim().slice(0,50);
+        if(!newName) return json({ok:false, error:"no new_name"}, 400);
+        if(newName==="Гость") return json({ok:false, error:"bad name"}, 400);
+        if(newName.includes("<") || newName.includes(">") || newName.includes("javascript:")) return json({ok:false, error:"bad name"}, 400);
+        let years = body.years ? parseInt(body.years) : null;
+        let bio = String(body.bio||"").trim().slice(0,500);
+        let inst = String(body.instagram||body.inst||"").trim().slice(0,200);
+        let tg = String(body.telegram||body.tg||"").trim().slice(0,200);
+        let vk = String(body.vk||"").trim().slice(0,200);
+        let role = String(body.role||"writer").trim().slice(0,20);
+        let cover = (body.cover_url===null || body.cover_url===undefined) ? null : String(body.cover_url||"").trim().slice(0,500);
+        // Найти свой профиль по telegram_id
+        let own = null;
+        try{
+          let g = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "profiles", "telegram_id=eq."+encodeURIComponent(String(v.telegram_id))+"&select=*&limit=1");
+          if(g && g.ok && Array.isArray(g.data) && g.data.length) own = g.data[0];
+        }catch(e){}
+        let effectiveOld = oldName || (own ? String(own.name||"") : "");
+        // Если переименование и имя занято другим telegram_id - отклонить
+        if(newName !== effectiveOld){
+          let chk = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "profiles", "name=eq."+encodeURIComponent(newName)+"&select=telegram_id,name&limit=5");
+          if(chk && chk.ok && Array.isArray(chk.data)){
+            let clash = chk.data.find(function(pr){ return String(pr.telegram_id||"") !== String(v.telegram_id); });
+            if(clash) return json({ok:false, error:"name taken - этот ник уже занят"}, 409);
+          }
+        }
+        let fields = {name: newName, years: years, bio: bio, instagram: inst, telegram: tg, vk: vk, role: role};
+        if(cover) fields.cover_url = cover;
+        let savedProfile = null;
+        if(own && own.id){
+          let up = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "profiles", "id=eq."+encodeURIComponent(String(own.id)), fields);
+          if(!up || !up.ok) return json({ok:false, error:"save_profile failed"}, 500);
+          savedProfile = (up.data && Array.isArray(up.data) && up.data[0]) ? up.data[0] : own;
+        } else {
+          // Нет своего профиля - создаём, если имя свободно
+          let chk2 = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "profiles", "name=eq."+encodeURIComponent(newName)+"&select=id&limit=1");
+          if(chk2 && chk2.ok && Array.isArray(chk2.data) && chk2.data.length) return json({ok:false, error:"name taken - этот ник уже занят"}, 409);
+          let payload = Object.assign({}, fields, {telegram_id: String(v.telegram_id), views: 0, titles: [], is_legend: false, bonus_xp: 0});
+          let ins = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "POST", "profiles", "on_conflict=name", payload);
+          if(!ins || !ins.ok) return json({ok:false, error:"save_profile failed"}, 500);
+          savedProfile = (ins.data && Array.isArray(ins.data) && ins.data[0]) ? ins.data[0] : payload;
+        }
+        // Если переименование - обновить все свои записи со старого имени на новое
+        if(effectiveOld && effectiveOld !== newName){
+          try{
+            // Посты: свои (author_id=мой) + старые без author_id
+            await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "posts", "author_name=eq."+encodeURIComponent(effectiveOld)+"&author_id=eq."+encodeURIComponent(String(v.telegram_id)), {author_name: newName});
+            await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "posts", "author_name=eq."+encodeURIComponent(effectiveOld)+"&author_id=is.null", {author_name: newName});
+            await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "reactions", "user_id=eq."+encodeURIComponent(effectiveOld), {user_id: newName});
+            await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "comments", "author_name=eq."+encodeURIComponent(effectiveOld), {author_name: newName});
+            await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "profile_saves", "user_name=eq."+encodeURIComponent(effectiveOld), {user_name: newName});
+            await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "notifications", "actor_name=eq."+encodeURIComponent(effectiveOld), {actor_name: newName});
+            await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "notifications", "recipient_name=eq."+encodeURIComponent(effectiveOld), {recipient_name: newName});
+          }catch(e){}
+        }
+        return json({ok:true, action:"save_profile", profile: savedProfile, renamed: !!(effectiveOld && effectiveOld!==newName), old_name: effectiveOld, new_name: newName});
       }catch(e){ return json({ok:false, error: String(e)}, 500); }
     }
     // === /send - отправка в канал + архив форум, только по сессии админа ===
