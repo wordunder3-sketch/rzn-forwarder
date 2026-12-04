@@ -133,7 +133,7 @@ export default {
 
     // === /health - проверка переменных ===
     if((url.pathname === "/" || url.pathname === "/health") && request.method === "GET"){
-      return json({ok:true, version:"v21 P8-B1 BELL_FIX", auth:"ready", has_admin: !!ADMIN_ID, has_supabase: !!(SUPABASE_URL && SUPABASE_SERVICE_KEY), has_supabase_url: !!SUPABASE_URL, has_service_key: !!SUPABASE_SERVICE_KEY, has_bot: !!BOT_TOKEN, has_session_secret: !!SESSION_SECRET});
+      return json({ok:true, version:"v22 P8-B2 CREATE_POST", auth:"ready", has_admin: !!ADMIN_ID, has_supabase: !!(SUPABASE_URL && SUPABASE_SERVICE_KEY), has_supabase_url: !!SUPABASE_URL, has_service_key: !!SUPABASE_SERVICE_KEY, has_bot: !!BOT_TOKEN, has_session_secret: !!SESSION_SECRET});
     }
 
     // === /auth - проверка Telegram initData, выдача session ===
@@ -424,6 +424,68 @@ export default {
           return json({ok:true, action:"delete_comment", comment_id: cid, post_id: c.post_id});
         }
         return json({ok:false, error:"unknown"}, 400);
+      }catch(e){ return json({ok:false, error: String(e)}, 500); }
+    }
+    // === P8-B2: /create_post - создание постов только через воркер ===
+    if(url.pathname === "/create_post" && request.method === "POST"){
+      try{
+        let auth = request.headers.get("Authorization") || "";
+        let token = auth.startsWith("Bearer ") ? auth.slice(7) : "";
+        let v = await p6VerifyToken(token, SESSION_SECRET, ADMIN_ID, SUPABASE_URL, SUPABASE_SERVICE_KEY, BLOCKED_IDS_ENV);
+        if(!v.ok) return json({ok:false, error: v.error||"invalid", blocked: !!v.blocked, revoked: !!v.revoked}, 401);
+        if(!SUPABASE_URL || !SUPABASE_SERVICE_KEY) return json({ok:false, error:"SUPABASE_URL / SERVICE_ROLE_KEY not set"}, 500);
+        let body = await request.json().catch(()=>({}));
+        let profName = "";
+        try{
+          let g = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "profiles", "telegram_id=eq."+encodeURIComponent(v.telegram_id)+"&select=name&limit=1");
+          if(g && g.ok && Array.isArray(g.data) && g.data.length) profName = g.data[0].name||"";
+        }catch(e){}
+        let clientName = String(body.author_name||body.user_name||"").trim().slice(0,50);
+        let userName = clientName || profName;
+        if(!userName || userName==="Гость") return json({ok:false, error:"guest not allowed - выбери ник"}, 400);
+        let tag = String(body.tag_name||"").trim().slice(0,100);
+        let dist = String(body.district||"").trim().slice(0,50);
+        let dsc = String(body.description||"").trim().slice(0,500);
+        let img = String(body.image_url||"").trim();
+        let crew = String(body.crew_name||"").trim().slice(0,50).toUpperCase();
+        let writer = String(body.writer_name||"").trim().slice(0,50);
+        let spot = String(body.spot_type||"").trim().slice(0,30);
+        let isOwn = !!body.is_own;
+        if(!tag) return json({ok:false, error:"no tag"}, 400);
+        if(!img || !img.startsWith("https://")) return json({ok:false, error:"bad image_url"}, 400);
+        if(img.includes("<script") || img.includes("javascript:")) return json({ok:false, error:"bad image_url"}, 400);
+        // Анти-спам: 5 постов за 24 часа, админу без лимита
+        if(!v.is_admin){
+          try{
+            let since = new Date(Date.now()-24*3600*1000).toISOString();
+            let cnt = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "posts", "author_id=eq."+encodeURIComponent(String(v.telegram_id))+"&created_at=gte."+encodeURIComponent(since)+"&select=id");
+            let n = (cnt && cnt.ok && Array.isArray(cnt.data)) ? cnt.data.length : 0;
+            if(n>=5) return json({ok:false, error:"limit: 5 постов за 24 часа"}, 429);
+          }catch(e){}
+        }
+        let approved = !!v.is_admin;
+        let payload = {author_name: userName, author_id: String(v.telegram_id), tag_name: tag, district: dist, description: dsc, image_url: img, is_approved: approved, views: 0, author_role: String(body.author_role||"user").slice(0,20), is_own: isOwn, crew_name: crew||null, writer_name: writer||null, spot_type: spot||null};
+        let ins = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "POST", "posts", "", payload);
+        if(!ins || !ins.ok){
+          let msg = JSON.stringify(ins && ins.data || "");
+          // Если нет spot_type - пробуем без него
+          if(msg.includes("spot_type")){
+            delete payload.spot_type;
+            payload.description = (payload.description||"") + (spot ? " ["+spot+"]" : "");
+            ins = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "POST", "posts", "", payload);
+            msg = JSON.stringify(ins && ins.data || "");
+          }
+          // Если нет crew/writer - пробуем без них, склеиваем в tag_name как раньше
+          if((!ins || !ins.ok) && (msg.includes("crew_name") || msg.includes("writer_name"))){
+            let tag2 = (crew?crew+" • ":"") + (writer?writer+" • ":"") + tag;
+            delete payload.crew_name; delete payload.writer_name;
+            payload.tag_name = tag2;
+            ins = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "POST", "posts", "", payload);
+          }
+          if(!ins || !ins.ok) return json({ok:false, error:"create_post failed"}, 500);
+        }
+        let row = (ins.data && Array.isArray(ins.data) && ins.data[0]) ? ins.data[0] : (ins.data||{});
+        return json({ok:true, action:"create_post", post: row, approved: approved});
       }catch(e){ return json({ok:false, error: String(e)}, 500); }
     }
     // === /send - отправка в канал + архив форум, только по сессии админа ===
