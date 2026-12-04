@@ -133,7 +133,7 @@ export default {
 
     // === /health - проверка переменных ===
     if((url.pathname === "/" || url.pathname === "/health") && request.method === "GET"){
-      return json({ok:true, version:"v20 P8-B1 REACT_COMMENT", auth:"ready", has_admin: !!ADMIN_ID, has_supabase: !!(SUPABASE_URL && SUPABASE_SERVICE_KEY), has_supabase_url: !!SUPABASE_URL, has_service_key: !!SUPABASE_SERVICE_KEY, has_bot: !!BOT_TOKEN, has_session_secret: !!SESSION_SECRET});
+      return json({ok:true, version:"v21 P8-B1 BELL_FIX", auth:"ready", has_admin: !!ADMIN_ID, has_supabase: !!(SUPABASE_URL && SUPABASE_SERVICE_KEY), has_supabase_url: !!SUPABASE_URL, has_service_key: !!SUPABASE_SERVICE_KEY, has_bot: !!BOT_TOKEN, has_session_secret: !!SESSION_SECRET});
     }
 
     // === /auth - проверка Telegram initData, выдача session ===
@@ -304,16 +304,46 @@ export default {
         if(!v.ok) return json({ok:false, error: v.error||"invalid", blocked: !!v.blocked, revoked: !!v.revoked}, 401);
         if(!SUPABASE_URL || !SUPABASE_SERVICE_KEY) return json({ok:false, error:"SUPABASE_URL / SERVICE_ROLE_KEY not set"}, 500);
         let body = await request.json().catch(()=>({}));
-        // Имя берём из профиля по telegram_id, чтобы нельзя было подделать чужой ник
+        // Имя берём из сайта (myName) — чтобы лайк/коммент не "пропадал" после перезагрузки.
+        // Воркер всё равно проверяет токен и блок, а profName используем только как fallback.
         let profName = "";
         try{
           let g = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "profiles", "telegram_id=eq."+encodeURIComponent(v.telegram_id)+"&select=name&limit=1");
           if(g && g.ok && Array.isArray(g.data) && g.data.length) profName = g.data[0].name||"";
         }catch(e){}
         let fallbackName = String(body.author_name||body.user_name||body.user_id||"").trim().slice(0,30);
-        let userName = profName || fallbackName;
+        let userName = fallbackName || profName;
         if(!userName) return json({ok:false, error:"no profile name - выбери ник в профиле"}, 400);
         if(userName === "Гость") return json({ok:false, error:"guest not allowed"}, 400);
+        // Хелпер: найти Telegram ID владельца поста по author_id или по имени
+        async function resolveOwnerId(post){
+          try{
+            if(!post) return {id:"", name:""};
+            let ownerName = String(post.author_name||"");
+            // Если author_id уже похож на Telegram ID (только цифры) — берём его
+            if(post.author_id && /^\d+$/.test(String(post.author_id))) return {id: String(post.author_id), name: ownerName};
+            // Иначе ищем профиль по имени
+            if(ownerName){
+              let g = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "profiles", "name=eq."+encodeURIComponent(ownerName)+"&select=telegram_id,name&limit=1");
+              if(g && g.ok && Array.isArray(g.data) && g.data.length && g.data[0].telegram_id) return {id: String(g.data[0].telegram_id), name: ownerName};
+            }
+            // Fallback: если author_id есть, но не цифры (dev_...) — пробуем найти профиль по telegram_id
+            if(post.author_id){
+              let g2 = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "profiles", "telegram_id=eq."+encodeURIComponent(String(post.author_id))+"&select=telegram_id,name&limit=1");
+              if(g2 && g2.ok && Array.isArray(g2.data) && g2.data.length) return {id: String(g2.data[0].telegram_id), name: String(g2.data[0].name||ownerName)};
+            }
+            return {id:"", name: ownerName};
+          }catch(e){ return {id:"", name:""}; }
+        }
+        async function sendBellNotif(ownerId, ownerName, type, postId, commentId, text){
+          try{
+            if(!ownerId) return;
+            // Не шлём самому себе, если совпали И ID, И ник (BELL-3). Если ник другой — это тест с другим ником, шлём.
+            if(String(ownerId)===String(v.telegram_id) && (!ownerName || ownerName===userName)) return;
+            let payload = {user_id: String(ownerId), recipient_tg_id: String(ownerId), recipient_name: ownerName||userName||"Гость", actor_id: String(v.telegram_id), actor_tg_id: String(v.telegram_id), actor_name: userName, type: type, post_id: postId?String(postId):null, comment_id: commentId?String(commentId):null, text: String(text||"").slice(0,500), is_read: false};
+            await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "POST", "notifications", "", payload);
+          }catch(e){}
+        }
         if(url.pathname === "/react"){
           let postId = String(body.post_id||body.pid||"").trim();
           let type = String(body.type||"").trim().slice(0,10);
@@ -330,6 +360,13 @@ export default {
               let ins2 = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "POST", "reactions", "", {post_id: postId, user_id: userName, type: type});
               if(!ins2 || !ins2.ok) return json({ok:false, error:"react insert failed"}, 500);
             }
+            // Воркер сам шлёт уведомление владельцу поста (фикс колокольчика админа)
+            try{
+              let pg = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "posts", "id=eq."+encodeURIComponent(postId)+"&select=author_id,author_name&limit=1");
+              let postRow = (pg && pg.ok && Array.isArray(pg.data) && pg.data[0]) ? pg.data[0] : null;
+              let ow = await resolveOwnerId(postRow);
+              await sendBellNotif(ow.id, ow.name, "like", postId, null, "оценил твой пост");
+            }catch(e){}
             return json({ok:true, action:"react", added:true, post_id: postId});
           }
         }
@@ -350,6 +387,29 @@ export default {
             ins = ins2;
           }
           let row = (ins.data && Array.isArray(ins.data) && ins.data[0]) ? ins.data[0] : (ins.data||{});
+          // Воркер сам шлёт уведомление (фикс колокольчика админа)
+          try{
+            let commentId = row && row.id ? String(row.id) : null;
+            if(payload.parent_id){
+              // Ответ: уведомляем автора родительского коммента
+              let cg = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "comments", "id=eq."+encodeURIComponent(String(payload.parent_id))+"&select=author_name,author_id&limit=1");
+              let parent = (cg && cg.ok && Array.isArray(cg.data) && cg.data[0]) ? cg.data[0] : null;
+              if(parent){
+                let ow2 = {id:"", name: String(parent.author_name||"")};
+                if(parent.author_id && /^\d+$/.test(String(parent.author_id))) ow2.id = String(parent.author_id);
+                else if(parent.author_name){
+                  let gg = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "profiles", "name=eq."+encodeURIComponent(String(parent.author_name))+"&select=telegram_id&limit=1");
+                  if(gg && gg.ok && Array.isArray(gg.data) && gg.data.length) ow2.id = String(gg.data[0].telegram_id||"");
+                }
+                await sendBellNotif(ow2.id, ow2.name, "reply", postId, commentId, text);
+              }
+            } else {
+              let pg2 = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "posts", "id=eq."+encodeURIComponent(postId)+"&select=author_id,author_name&limit=1");
+              let postRow2 = (pg2 && pg2.ok && Array.isArray(pg2.data) && pg2.data[0]) ? pg2.data[0] : null;
+              let ow3 = await resolveOwnerId(postRow2);
+              await sendBellNotif(ow3.id, ow3.name, "comment", postId, commentId, text);
+            }
+          }catch(e){}
           return json({ok:true, action:"comment", comment: row, post_id: postId});
         }
         if(url.pathname === "/delete_comment"){
