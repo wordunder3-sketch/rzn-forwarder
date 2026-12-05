@@ -144,7 +144,7 @@ export default {
       // generic /api/admin/* fallback: /api/admin/X -> /X if X is known legacy
       if(!_map[_ap] && _ap.startsWith("/api/")){
         let _tail = _ap.slice(5);
-        if(["/block","/unblock","/revoke","/list_blocked","/check","/comment","/delete_comment","/react","/create_post","/save_profile","/toggle_save","/admin_action","/admin_audit","/feed"].includes(_tail)) url.pathname = _tail;
+        if(["/block","/unblock","/revoke","/list_blocked","/check","/comment","/delete_comment","/react","/create_post","/save_profile","/toggle_save","/admin_action","/admin_audit","/backup","/backup_list","/feed"].includes(_tail)) url.pathname = _tail;
       }
     }catch(e){}
     // FIX_SECURITY: без SESSION_SECRET - fail closed
@@ -152,7 +152,7 @@ export default {
 
     // === /health - проверка переменных ===
     if((url.pathname === "/" || url.pathname === "/health") && request.method === "GET"){
-      return json({ok:true, version:"v29 AUDIT LOG + ANTI-SPAM + FEED VIA WORKER + P8-C FIX2 + CORS* + 30DAYS", auth:"ready", has_admin: !!ADMIN_ID, has_supabase: !!(SUPABASE_URL && SUPABASE_SERVICE_KEY), has_supabase_url: !!SUPABASE_URL, has_service_key: !!SUPABASE_SERVICE_KEY, has_bot: !!BOT_TOKEN, has_session_secret: !!SESSION_SECRET});
+      return json({ok:true, version:"v30 BACKUP + AUDIT LOG + ANTI-SPAM + FEED VIA WORKER + P8-C FIX2 + CORS* + 30DAYS", auth:"ready", has_admin: !!ADMIN_ID, has_supabase: !!(SUPABASE_URL && SUPABASE_SERVICE_KEY), has_supabase_url: !!SUPABASE_URL, has_service_key: !!SUPABASE_SERVICE_KEY, has_bot: !!BOT_TOKEN, has_session_secret: !!SESSION_SECRET});
     }
 
     // === /auth - проверка Telegram initData, выдача session ===
@@ -200,6 +200,38 @@ export default {
         let res = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "audit_log", "select=id,created_at,actor_name,actor_telegram_id,action,target_type,target_id,target_name,details&order=created_at.desc&limit=100");
         if(!res || !res.ok) return json({ok:false, error:"audit read failed: "+JSON.stringify(res && (res.data||res.error) || "")}, 500);
         return json({ok:true, logs: res.data||[]});
+      }catch(e){ return json({ok:false, error: String(e)}, 500); }
+    }
+    // === v30: /backup + /backup_list - снимок базы, только админ ===
+    if((url.pathname === "/backup" || url.pathname === "/backup_list") && (request.method === "GET" || request.method === "POST")){
+      try{
+        let auth = request.headers.get("Authorization") || "";
+        let token = auth.startsWith("Bearer ") ? auth.slice(7) : "";
+        let v = await p6VerifyToken(token, SESSION_SECRET, ADMIN_ID, SUPABASE_URL, SUPABASE_SERVICE_KEY, BLOCKED_IDS_ENV);
+        if(!v.ok) return json({ok:false, error: v.error||"invalid", blocked: !!v.blocked, revoked: !!v.revoked}, 401);
+        if(!v.is_admin) return json({ok:false, error:"not admin"}, 403);
+        if(!SUPABASE_URL || !SUPABASE_SERVICE_KEY) return json({ok:false, error:"SUPABASE_URL / SERVICE_ROLE_KEY not set"}, 500);
+        if(url.pathname === "/backup_list"){
+          let res = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "backups", "select=id,created_at,admin_tg_id,kind,counts&order=created_at.desc&limit=20");
+          if(!res || !res.ok) return json({ok:false, error:"backup_list failed"}, 500);
+          return json({ok:true, backups: res.data||[]});
+        }
+        // /backup - читаем главные таблицы и кладём один снимок
+        let body = await request.json().catch(()=>({}));
+        let kind = String(body.kind||"manual").slice(0,20);
+        async function _get(table, sel, limit){ try{ let r = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", table, "select="+encodeURIComponent(sel)+"&limit="+limit); if(r && r.ok && Array.isArray(r.data)) return r.data; }catch(e){} return []; }
+        let profiles = await _get("profiles", "telegram_id,name,xp,bonus_xp,titles,legend_title,is_legend,created_at", 1000);
+        let posts = await _get("posts", "id,author_id,author_name,tag_name,district,description,image_url,is_approved,created_at", 1000);
+        let comments = await _get("comments", "id,post_id,author_name,text,parent_id,created_at", 1000);
+        let reactions = await _get("reactions", "id,post_id,user_id,type,created_at", 1000);
+        let blocked = await _get("blocked_users", "telegram_id,reason,blocked_by,blocked_at", 200);
+        let audit = await _get("audit_log", "created_at,actor_name,actor_telegram_id,action,target_type,target_id,target_name,details", 200);
+        let counts = {profiles: profiles.length, posts: posts.length, comments: comments.length, reactions: reactions.length, blocked_users: blocked.length, audit_log: audit.length};
+        let data = {profiles, posts, comments, reactions, blocked_users: blocked, audit_log: audit};
+        let ins = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "POST", "backups", "", {admin_tg_id: v.telegram_id, kind, counts, data});
+        if(!ins || !ins.ok) return json({ok:false, error:"backup insert failed: "+JSON.stringify(ins && (ins.data||ins.error) || "")}, 500);
+        try{ await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "POST", "audit_log", "", {actor_name:"admin", actor_telegram_id: v.telegram_id, action:"backup", target_type:"backup", target_id:"", target_name:"", details:{kind, counts, via:"worker"}}); }catch(e){}
+        return json({ok:true, action:"backup", kind, counts, backup_id: (ins.data && ins.data[0] && ins.data[0].id) || null});
       }catch(e){ return json({ok:false, error: String(e)}, 500); }
     }
     // === P6: /block, /unblock, /revoke, /list_blocked - только админ ===
