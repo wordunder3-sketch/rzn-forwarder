@@ -1,12 +1,13 @@
-// P6 FINAL 04.12.2026: блок по Telegram ID + отзыв сессий. БЛОК НЕ УДАЛЯЕТ профиль/ник/работы/XP - только замок. Разблок возвращает тот же профиль. (blocked_users / revoked_sessions в Supabase, fallback BLOCKED_TELEGRAM_IDS в env). /check, /block, /unblock, /revoke, /list_blocked. /auth и /send проверяют блок. Исправлен WEBHOOK_SECRET (раньше был не определён).
+// RZN FULL Worker v17 - 30 дней сессия + мгновенный кик + RLS + лимит 30 постов
+// Cloudflare Workers -> rzn-forwarder -> worker.js - заменить ВЕСЬ файл на этот
+// Переменные в Cloudflare Dashboard -> Workers -> rzn-forwarder -> Settings -> Variables:
+//  BOT_TOKEN, SESSION_SECRET, ADMIN_TELEGRAM_ID, SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY
+//  TELEGRAM_WEBHOOK_SECRET - опционально, если задан - вебхук проверяется
 
-// RZN v16 UNIFIED Worker - принимает оба формата токена (new hex + old base64) - BOT_TOKEN только из env, проверка Telegram initData
-// В Cloudflare Dashboard -> Workers -> rzn-forwarder -> Settings -> Variables:
-//  BOT_TOKEN = только из переменных Cloudflare, в коде НЕТ
-//  ADMIN_TELEGRAM_ID = твой Telegram ID, только в переменных Cloudflare
-//  SESSION_SECRET = только в переменных Cloudflare
+const FORUM_CHAT_ID = "-1003905818473";
+const SESSION_DAYS = 30;
+const POSTS_PER_DAY = 30;
 
-// FIX_SECURITY: rate-limit для /auth, best-effort (per isolate)
 let _rlMap = new Map();
 function rznRateLimit(ip, limit, windowMs){
   let now = Date.now();
@@ -16,19 +17,16 @@ function rznRateLimit(ip, limit, windowMs){
   if(rec.count > limit) return false;
   return true;
 }
-const FORUM_CHAT_ID = "-1003905818473";
 
 function json(data, status=200){
   return new Response(JSON.stringify(data), { status, headers: {"Content-Type":"application/json", "Access-Control-Allow-Origin":"https://rzn-walls.pages.dev", "Access-Control-Allow-Methods":"POST, GET, OPTIONS", "Access-Control-Allow-Headers":"Content-Type, Authorization"} });
 }
-
 async function hmacSha256(key, message){
   let k = await crypto.subtle.importKey("raw", key, {name:"HMAC", hash:"SHA-256"}, false, ["sign"]);
   let sig = await crypto.subtle.sign("HMAC", k, new TextEncoder().encode(message));
   return new Uint8Array(sig);
 }
 function toHex(bytes){ return [...bytes].map(b=>b.toString(16).padStart(2,'0')).join(''); }
-async function sha256Bytes(text){ let d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)); return new Uint8Array(d); }
 
 async function verifyInitData(initData, botToken){
   try{
@@ -36,82 +34,75 @@ async function verifyInitData(initData, botToken){
     let hash = params.get("hash");
     if(!hash) return null;
     params.delete("hash");
-    // Проверка срока - не старше 24ч
     let authDate = parseInt(params.get("auth_date")||"0");
     if(Date.now()/1000 - authDate > 86400) return null;
-    // Сортировка ключей
     let keys = [...params.keys()].sort();
     let check = keys.map(k=> k+"="+params.get(k)).join("\n");
     let secret = await hmacSha256(new TextEncoder().encode("WebAppData"), botToken);
     let calc = await hmacSha256(secret, check);
-    let calcHex = toHex(calc);
-    if(calcHex !== hash) return null;
+    if(toHex(calc) !== hash) return null;
     let user = JSON.parse(params.get("user")||"{}");
     if(!user.id) return null;
-    return user; // {id, first_name, username, ...}
+    return user;
   }catch(e){ return null; }
 }
-
-
-// === P6: Supabase helpers для блока и отзыва сессий ===
-async function sbRest(sbUrl, sbKey, method, table, query, body){
-  if(!sbUrl || !sbKey) return null;
-  try{
-    let url = sbUrl.replace(/\/$/, "") + "/rest/v1/" + table + (query ? "?" + query : "");
-    let headers = {"apikey": sbKey, "Authorization": "Bearer " + sbKey, "Content-Type": "application/json", "Prefer": "return=representation"};
-    if(method === "POST" && query && query.indexOf("on_conflict") !== -1) headers["Prefer"] = "return=representation,resolution=merge-duplicates";
-    let opt = {method: method, headers: headers};
-    if(body !== undefined && body !== null) opt.body = JSON.stringify(body);
-    let r = await fetch(url, opt);
-    let txt = await r.text();
-    let data = null;
-    try{ data = JSON.parse(txt); }catch(e){ data = txt; }
-    return {ok: r.ok, status: r.status, data: data};
-  }catch(e){ return {ok:false, error: String(e)}; }
-}
-async function p6IsBlocked(tid, sbUrl, sbKey, envBlocked){
-  let s = String(tid||"");
-  if(!s) return {blocked:false};
-  if(envBlocked && envBlocked.indexOf(s) !== -1) return {blocked:true, reason:"BLOCKED_TELEGRAM_IDS env", source:"env"};
-  if(sbUrl && sbKey){
-    let res = await sbRest(sbUrl, sbKey, "GET", "blocked_users", "telegram_id=eq." + encodeURIComponent(s) + "&select=telegram_id,reason,blocked_at,blocked_by");
-    if(res && res.ok && Array.isArray(res.data) && res.data.length) return {blocked:true, reason: res.data[0].reason||"", source:"db", blocked_at: res.data[0].blocked_at, row: res.data[0]};
-  }
-  return {blocked:false};
-}
-async function p6GetRevokedAt(tid, sbUrl, sbKey){
-  if(!sbUrl || !sbKey) return 0;
-  try{
-    let res = await sbRest(sbUrl, sbKey, "GET", "revoked_sessions", "telegram_id=eq." + encodeURIComponent(String(tid)) + "&select=revoked_at");
-    if(res && res.ok && Array.isArray(res.data) && res.data.length && res.data[0].revoked_at){
-      return Math.floor(new Date(res.data[0].revoked_at).getTime()/1000);
-    }
-  }catch(e){}
-  return 0;
-}
-async function p6VerifyToken(token, sessionSecret, adminId, sbUrl, sbKey, envBlocked){
-  if(!token) return {ok:false, error:"no token"};
-  let parts = String(token).split(".");
-  if(parts.length !== 3) return {ok:false, error:"bad token"};
-  let payload = parts[0] + "." + parts[1];
-  let sigNew = await hmacSha256(new TextEncoder().encode(sessionSecret), payload);
-  let expectNew = toHex(sigNew).slice(0,32);
-  let sigOldB64 = btoa(String.fromCharCode(...new Uint8Array(sigNew))).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/, "");
-  if(!(parts[2] === expectNew || parts[2] === sigOldB64)) return {ok:false, error:"bad sig"};
-  let ts = parseInt(parts[1]||"0", 10);
-  if(!ts || (Date.now()/1000 - ts) > 86400*7) return {ok:false, error:"token expired", expired:true};
-  let tid = String(parts[0]);
-  let blk = await p6IsBlocked(tid, sbUrl, sbKey, envBlocked);
-  if(blk.blocked) return {ok:false, error:"blocked", blocked:true, reason: blk.reason||"", telegram_id: tid};
-  let revokedAt = await p6GetRevokedAt(tid, sbUrl, sbKey);
-  if(revokedAt && ts < revokedAt) return {ok:false, error:"revoked", revoked:true, revoked_at: revokedAt, telegram_id: tid};
-  return {ok:true, telegram_id: tid, ts: ts, is_admin: tid === String(adminId)};
-}
-
 async function makeSessionToken(telegramId, sessionSecret){
   let payload = telegramId + "." + Math.floor(Date.now()/1000);
   let sig = await hmacSha256(new TextEncoder().encode(sessionSecret), payload);
   return payload + "." + toHex(sig).slice(0,32);
+}
+async function verifySessionToken(token, sessionSecret){
+  try{
+    if(!token) return null;
+    let parts = token.split(".");
+    if(parts.length!==3) return null;
+    let payload = parts[0] + "." + parts[1];
+    let sig = await hmacSha256(new TextEncoder().encode(sessionSecret), payload);
+    let expect = toHex(sig).slice(0,32);
+    let sigOldB64 = btoa(String.fromCharCode(...new Uint8Array(sig))).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/, "");
+    if(parts[2] !== expect && parts[2] !== sigOldB64) return null;
+    let ts = parseInt(parts[1]||"0", 10);
+    if(!ts || (Date.now()/1000 - ts) > 86400*SESSION_DAYS) return null;
+    return String(parts[0]);
+  }catch(e){ return null; }
+}
+function getBearer(request){
+  let auth = request.headers.get("Authorization") || "";
+  return auth.startsWith("Bearer ") ? auth.slice(7) : "";
+}
+async function isBlocked(telegramId, env){
+  try{
+    if(!env.SUPABASE_URL || !env.SUPABASE_SERVICE_ROLE_KEY) return false;
+    let r = await fetch(`${env.SUPABASE_URL}/rest/v1/blocked_users?telegram_id=eq.${encodeURIComponent(telegramId)}&select=telegram_id`, {
+      headers: { apikey: env.SUPABASE_SERVICE_ROLE_KEY, Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}` }
+    });
+    let j = await r.json().catch(()=>[]);
+    return Array.isArray(j) && j.length > 0;
+  }catch(e){ return false; }
+}
+async function sb(env, table, query, method="GET", body=null){
+  let url = `${env.SUPABASE_URL}/rest/v1/${table}${query||""}`;
+  let opt = { method, headers: { apikey: env.SUPABASE_SERVICE_ROLE_KEY, Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`, "Content-Type":"application/json", Prefer: "return=representation" } };
+  if(body) opt.body = JSON.stringify(body);
+  let r = await fetch(url, opt);
+  let t = await r.text();
+  let j = null; try{ j = JSON.parse(t); }catch(e){ j = {raw:t}; }
+  return { status: r.status, ok: r.ok, data: j };
+}
+async function auditLog(env, adminId, action, targetId, details){
+  try{
+    await sb(env, "audit_log", "", "POST", { admin_id: String(adminId), action: String(action), target_id: targetId ? String(targetId) : null, details: details || "", created_at: new Date().toISOString() });
+  }catch(e){}
+}
+async function checkPostsLimit(env, telegramId){
+  try{
+    if(String(telegramId) === String(env.ADMIN_TELEGRAM_ID||"")) return { ok: true };
+    let today = new Date().toISOString().slice(0,10);
+    let r = await sb(env, "posts", `?author_id=eq.${encodeURIComponent(telegramId)}&created_at=gte.${today}T00:00:00&select=id`);
+    let arr = Array.isArray(r.data) ? r.data : [];
+    if(arr.length >= POSTS_PER_DAY) return { ok: false, count: arr.length };
+    return { ok: true, count: arr.length };
+  }catch(e){ return { ok: true }; }
 }
 
 export default {
@@ -119,24 +110,17 @@ export default {
     const BOT_TOKEN = env.BOT_TOKEN || "";
     const SESSION_SECRET = env.SESSION_SECRET || "";
     const ADMIN_ID = String(env.ADMIN_TELEGRAM_ID || "");
-    const WEBHOOK_SECRET = env.TELEGRAM_WEBHOOK_SECRET || env.WEBHOOK_SECRET || "";
-    const SUPABASE_URL = env.SUPABASE_URL || env.SUPABASE_PROJECT_URL || env.SUPABASE_API_URL || env.SUPABASE_PROJECT || "";
-    // P6 FINAL: принимаем все варианты имени ключа - SERVICE_ROLE_KEY, SUPABASE_SERVICE_ROLE_KEY, SUPABASE_SERVICE_ROLE, SUPABASE_SERVICE_KEY
-    const SUPABASE_SERVICE_KEY = env.SUPABASE_SERVICE_ROLE_KEY || env.SUPABASE_SERVICE_ROLE || env.SERVICE_ROLE_KEY || env.SUPABASE_SERVICE_KEY || env.SUPABASE_SERVICE || env.SERVICE_ROLE || "";
-    const BLOCKED_IDS_ENV = (env.BLOCKED_TELEGRAM_IDS || "").split(",").map(s=>s.trim()).filter(Boolean);
+    const WEBHOOK_SECRET = env.TELEGRAM_WEBHOOK_SECRET || "";
 
     if(request.method === "OPTIONS") return new Response(null, {status:204, headers:{"Access-Control-Allow-Origin":"https://rzn-walls.pages.dev", "Access-Control-Allow-Methods":"POST, GET, OPTIONS", "Access-Control-Allow-Headers":"Content-Type, Authorization", "Access-Control-Max-Age":"86400"}});
-
     const url = new URL(request.url);
-    // FIX_SECURITY: без SESSION_SECRET - fail closed
-    if((url.pathname === "/auth" || url.pathname === "/send") && !SESSION_SECRET){ return json({ok:false, error:"SESSION_SECRET not set"}, 500); }
 
-    // === /health - проверка переменных ===
+    if((url.pathname === "/auth" || url.pathname === "/send" || url.pathname.startsWith("/api/")) && !SESSION_SECRET){ return json({ok:false, error:"SESSION_SECRET not set"}, 500); }
+
     if((url.pathname === "/" || url.pathname === "/health") && request.method === "GET"){
-      return json({ok:true, version:"v25 P8-C FIX2 RENAME", auth:"ready", has_admin: !!ADMIN_ID, has_supabase: !!(SUPABASE_URL && SUPABASE_SERVICE_KEY), has_supabase_url: !!SUPABASE_URL, has_service_key: !!SUPABASE_SERVICE_KEY, has_bot: !!BOT_TOKEN, has_session_secret: !!SESSION_SECRET});
+      return json({ok:true, version:"v17 30DAYS + KICK + RLS + LIMIT30", session_days: SESSION_DAYS, auth:"ready"});
     }
 
-    // === /auth - проверка Telegram initData, выдача session ===
     if(url.pathname === "/auth" && request.method === "POST"){
       try{
         let body = await request.json().catch(()=>({}));
@@ -146,491 +130,37 @@ export default {
         if(!rznRateLimit(_ip, 30, 60000)) return json({ok:false, error:"too many requests"}, 429);
         let user = await verifyInitData(initData, BOT_TOKEN);
         if(!user) return json({ok:false, error:"invalid initData"}, 401);
-        // P6: заблокированный не получает новую сессию
-        let _blk = await p6IsBlocked(String(user.id), SUPABASE_URL, SUPABASE_SERVICE_KEY, BLOCKED_IDS_ENV);
-        if(_blk.blocked) return json({ok:false, error:"blocked", blocked:true, reason: _blk.reason||"", telegram_id: String(user.id)}, 403);
+        if(await isBlocked(String(user.id), env)) return json({ok:false, error:"blocked"}, 403);
         let token = await makeSessionToken(String(user.id), SESSION_SECRET);
-        let isAdmin = String(user.id)===ADMIN_ID; return json({ok:true, telegram_id: String(user.id), first_name: user.first_name||"", username: user.username||"", is_admin: isAdmin, isAdmin: isAdmin, session_token: token, token: token});
+        let isAdmin = String(user.id)===ADMIN_ID;
+        return json({ok:true, telegram_id: String(user.id), first_name: user.first_name||"", username: user.username||"", is_admin: isAdmin, isAdmin: isAdmin, session_token: token, token: token});
       }catch(e){ return json({ok:false, error: String(e)}, 500); }
     }
 
-
-    // === P6: /check - проверка живой сессии (блок / отзыв / просрочка) ===
-    if(url.pathname === "/check" && request.method === "POST"){
-      try{
-        let auth = request.headers.get("Authorization") || "";
-        let body = await request.json().catch(()=>({}));
-        let token = auth.startsWith("Bearer ") ? auth.slice(7) : (body.token || body.session_token || "");
-        if(!token) return json({ok:false, error:"no token"}, 401);
-        if(!SESSION_SECRET) return json({ok:false, error:"SESSION_SECRET not set"}, 500);
-        let v = await p6VerifyToken(token, SESSION_SECRET, ADMIN_ID, SUPABASE_URL, SUPABASE_SERVICE_KEY, BLOCKED_IDS_ENV);
-        if(!v.ok) return json({ok:false, error: v.error||"invalid", blocked: !!v.blocked, revoked: !!v.revoked, expired: !!v.expired, reason: v.reason||"", telegram_id: v.telegram_id||""}, v.blocked ? 403 : 401);
-        return json({ok:true, telegram_id: v.telegram_id, is_admin: v.is_admin, isAdmin: v.is_admin, ts: v.ts});
-      }catch(e){ return json({ok:false, error: String(e)}, 500); }
-    }
-
-    // === P6: /block, /unblock, /revoke, /list_blocked - только админ ===
-    if((url.pathname === "/block" || url.pathname === "/unblock" || url.pathname === "/revoke" || url.pathname === "/list_blocked") && request.method === "POST"){
-      try{
-        let auth = request.headers.get("Authorization") || "";
-        let token = auth.startsWith("Bearer ") ? auth.slice(7) : "";
-        let v = await p6VerifyToken(token, SESSION_SECRET, ADMIN_ID, SUPABASE_URL, SUPABASE_SERVICE_KEY, BLOCKED_IDS_ENV);
-        if(!v.ok) return json({ok:false, error: v.error||"invalid", blocked: !!v.blocked, revoked: !!v.revoked}, 401);
-        if(!v.is_admin) return json({ok:false, error:"not admin"}, 403);
-        if(url.pathname === "/list_blocked"){
-          let list = [];
-          if(SUPABASE_URL && SUPABASE_SERVICE_KEY){
-            let res = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "blocked_users", "select=telegram_id,reason,blocked_by,blocked_at&order=blocked_at.desc&limit=100");
-            if(res && res.ok && Array.isArray(res.data)) list = res.data;
-          }
-          BLOCKED_IDS_ENV.forEach(id=>{ if(!list.find(x=>String(x.telegram_id)===String(id))) list.push({telegram_id: String(id), reason:"BLOCKED_TELEGRAM_IDS env", source:"env"}); });
-          return json({ok:true, blocked: list, has_supabase: !!(SUPABASE_URL && SUPABASE_SERVICE_KEY)});
-        }
-        let body = await request.json().catch(()=>({}));
-        let targetId = String(body.telegram_id || body.target_id || body.tid || "").trim();
-        if(!targetId) return json({ok:false, error:"no telegram_id"}, 400);
-        if(targetId === String(ADMIN_ID)) return json({ok:false, error:"cannot block admin"}, 400);
-        if(!SUPABASE_URL || !SUPABASE_SERVICE_KEY) return json({ok:false, error:"SUPABASE_URL / SERVICE_ROLE_KEY not set in Worker. Добавь в Cloudflare -> Workers -> rzn-forwarder -> Settings -> Variables: SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY (или SERVICE_ROLE_KEY) и сделай Redeploy."}, 500);
-        if(url.pathname === "/block"){
-          let reason = String(body.reason || "blocked by admin");
-          // FIX P6-2: проверяем, что запись реально создалась, иначе был ложный успех
-          let r1 = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "POST", "blocked_users", "on_conflict=telegram_id", {telegram_id: targetId, reason: reason, blocked_by: v.telegram_id, blocked_by_telegram_id: v.telegram_id});
-          if(!r1 || !r1.ok){
-            return json({ok:false, error:"Supabase blocked_users insert failed: " + JSON.stringify(r1 && (r1.data||r1.error||r1.status) || "no response") + ". Проверь: 1) FIX_SECURITY_P6.sql запущен в Supabase, 2) SUPABASE_URL оканчивается на .supabase.co, 3) SERVICE_ROLE_KEY правильный."}, 500);
-          }
-          let r2 = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "POST", "revoked_sessions", "on_conflict=telegram_id", {telegram_id: targetId, reason: "blocked: " + reason});
-          if(!r2 || !r2.ok){
-            return json({ok:false, error:"Supabase revoked_sessions insert failed: " + JSON.stringify(r2 && (r2.data||r2.error||r2.status) || "no response") + ". Блок записан, но отзыв сессий не записан. Запусти FIX_SECURITY_P6.sql."}, 500);
-          }
-          return json({ok:true, telegram_id: targetId, blocked:true});
-        }
-        if(url.pathname === "/unblock"){
-          let ru = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "DELETE", "blocked_users", "telegram_id=eq." + encodeURIComponent(targetId));
-          if(!ru || !ru.ok) return json({ok:false, error:"Supabase unblock failed: " + JSON.stringify(ru && (ru.data||ru.error||ru.status) || "no response")}, 500);
-          return json({ok:true, telegram_id: targetId, blocked:false});
-        }
-        if(url.pathname === "/revoke"){
-          let reason = String(body.reason || "revoked by admin");
-          let rr = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "POST", "revoked_sessions", "on_conflict=telegram_id", {telegram_id: targetId, reason: reason});
-          if(!rr || !rr.ok) return json({ok:false, error:"Supabase revoked_sessions insert failed: " + JSON.stringify(rr && (rr.data||rr.error||rr.status) || "no response")}, 500);
-          return json({ok:true, telegram_id: targetId, revoked:true});
-        }
-        return json({ok:false, error:"unknown"}, 400);
-      }catch(e){ return json({ok:false, error: String(e)}, 500); }
-    }
-
-    // === P8: /admin_action - все админ-действия только через воркер, не напрямую в базу ===
-    if(url.pathname === "/admin_action" && request.method === "POST"){
-      try{
-        let auth = request.headers.get("Authorization") || "";
-        let token = auth.startsWith("Bearer ") ? auth.slice(7) : "";
-        let v = await p6VerifyToken(token, SESSION_SECRET, ADMIN_ID, SUPABASE_URL, SUPABASE_SERVICE_KEY, BLOCKED_IDS_ENV);
-        if(!v.ok) return json({ok:false, error: v.error||"invalid", blocked: !!v.blocked, revoked: !!v.revoked}, 401);
-        if(!v.is_admin) return json({ok:false, error:"not admin"}, 403);
-        if(!SUPABASE_URL || !SUPABASE_SERVICE_KEY) return json({ok:false, error:"SUPABASE_URL / SERVICE_ROLE_KEY not set - в Cloudflare -> rzn-forwarder -> Settings -> Variables нет SUPABASE_URL или SERVICE_ROLE_KEY"}, 500);
-        let body = await request.json().catch(()=>({}));
-        let action = String(body.action||"").trim();
-        let postId = String(body.post_id||body.id||"").trim();
-        let targetName = String(body.target_name||body.name||"").trim();
-        let audit = async function(a, tt, tid, tn, det){
-          try{ await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "POST", "audit_log", "", {actor_name:"admin", actor_telegram_id: v.telegram_id, action: a, target_type: tt||"", target_id: String(tid||""), target_name: String(tn||""), details: det||{}}); }catch(e){}
-        };
-        if(action === "approve_post"){
-          if(!postId) return json({ok:false, error:"no post_id"}, 400);
-          let r = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "posts", "id=eq."+encodeURIComponent(postId), {is_approved:true});
-          if(!r || !r.ok) return json({ok:false, error:"approve failed: "+JSON.stringify(r && (r.data||r.error) || "")}, 500);
-          await audit("approve_post","post",postId,"",{via:"worker"});
-          return json({ok:true, action:"approve_post", post_id: postId});
-        }
-        if(action === "delete_post"){
-          if(!postId) return json({ok:false, error:"no post_id"}, 400);
-          await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "DELETE", "reactions", "post_id=eq."+encodeURIComponent(postId));
-          await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "DELETE", "profile_saves", "post_id=eq."+encodeURIComponent(postId));
-          let r = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "DELETE", "posts", "id=eq."+encodeURIComponent(postId));
-          if(!r || !r.ok) return json({ok:false, error:"delete failed"}, 500);
-          await audit("delete_post","post",postId,"",{via:"worker"});
-          return json({ok:true, action:"delete_post", post_id: postId});
-        }
-        if(action === "set_legend"){
-          if(!targetName) return json({ok:false, error:"no target_name"}, 400);
-          let title = String(body.title||body.legend_title||"");
-          let g = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "profiles", "name=eq."+encodeURIComponent(targetName)+"&select=id,name&limit=1");
-          if(g && g.ok && Array.isArray(g.data) && g.data.length){
-            let r = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "profiles", "id=eq."+encodeURIComponent(String(g.data[0].id)), {is_legend:true, legend_title:title});
-            if(!r || !r.ok) return json({ok:false, error:"set_legend failed"}, 500);
-          } else {
-            let r = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "POST", "profiles", "", {name:targetName, is_legend:true, legend_title:title, bonus_xp:500});
-            if(!r || !r.ok) return json({ok:false, error:"set_legend insert failed"}, 500);
-          }
-          await audit("set_legend","profile",targetName,targetName,{title, via:"worker"});
-          return json({ok:true, action:"set_legend", target_name: targetName});
-        }
-        if(action === "remove_legend"){
-          if(!targetName) return json({ok:false, error:"no target_name"}, 400);
-          let g = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "profiles", "name=eq."+encodeURIComponent(targetName)+"&select=id&limit=1");
-          if(g && g.ok && Array.isArray(g.data) && g.data.length){
-            await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "profiles", "id=eq."+encodeURIComponent(String(g.data[0].id)), {is_legend:false});
-          }
-          await audit("remove_legend","profile",targetName,targetName,{via:"worker"});
-          return json({ok:true, action:"remove_legend", target_name: targetName});
-        }
-        if(action === "save_titles"){
-          if(!targetName) return json({ok:false, error:"no target_name"}, 400);
-          let list = Array.isArray(body.titles) ? body.titles : [];
-          let main = list.find(function(t){ return t && t.is_main; }) || list[0] || null;
-          let payload = {titles: list};
-          if(main) payload.legend_title = main.text;
-          let g = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "profiles", "name=eq."+encodeURIComponent(targetName)+"&select=id&limit=1");
-          let r = null;
-          if(g && g.ok && Array.isArray(g.data) && g.data.length){
-            r = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "profiles", "id=eq."+encodeURIComponent(String(g.data[0].id)), payload);
-          } else {
-            payload.name = targetName;
-            r = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "POST", "profiles", "", payload);
-          }
-          if(!r || !r.ok) return json({ok:false, error:"save_titles failed"}, 500);
-          await audit("save_titles","profile",targetName,targetName,{via:"worker", count:list.length});
-          return json({ok:true, action:"save_titles", target_name: targetName});
-        }
-        return json({ok:false, error:"unknown action: "+action}, 400);
-      }catch(e){ return json({ok:false, error: String(e)}, 500); }
-    }
-    // === P8-B1: /react, /comment, /delete_comment - лайки и комменты только через воркер (с fallback на сайте) ===
-    if((url.pathname === "/react" || url.pathname === "/comment" || url.pathname === "/delete_comment") && request.method === "POST"){
-      try{
-        let auth = request.headers.get("Authorization") || "";
-        let token = auth.startsWith("Bearer ") ? auth.slice(7) : "";
-        let v = await p6VerifyToken(token, SESSION_SECRET, ADMIN_ID, SUPABASE_URL, SUPABASE_SERVICE_KEY, BLOCKED_IDS_ENV);
-        if(!v.ok) return json({ok:false, error: v.error||"invalid", blocked: !!v.blocked, revoked: !!v.revoked}, 401);
-        if(!SUPABASE_URL || !SUPABASE_SERVICE_KEY) return json({ok:false, error:"SUPABASE_URL / SERVICE_ROLE_KEY not set"}, 500);
-        let body = await request.json().catch(()=>({}));
-        // Имя берём из сайта (myName) — чтобы лайк/коммент не "пропадал" после перезагрузки.
-        // Воркер всё равно проверяет токен и блок, а profName используем только как fallback.
-        let profName = "";
-        try{
-          let g = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "profiles", "telegram_id=eq."+encodeURIComponent(v.telegram_id)+"&select=name&limit=1");
-          if(g && g.ok && Array.isArray(g.data) && g.data.length) profName = g.data[0].name||"";
-        }catch(e){}
-        let fallbackName = String(body.author_name||body.user_name||body.user_id||"").trim().slice(0,30);
-        let userName = fallbackName || profName;
-        if(!userName) return json({ok:false, error:"no profile name - выбери ник в профиле"}, 400);
-        if(userName === "Гость") return json({ok:false, error:"guest not allowed"}, 400);
-        // Хелпер: найти Telegram ID владельца поста по author_id или по имени
-        async function resolveOwnerId(post){
-          try{
-            if(!post) return {id:"", name:""};
-            let ownerName = String(post.author_name||"");
-            // Если author_id уже похож на Telegram ID (только цифры) — берём его
-            if(post.author_id && /^\d+$/.test(String(post.author_id))) return {id: String(post.author_id), name: ownerName};
-            // Иначе ищем профиль по имени
-            if(ownerName){
-              let g = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "profiles", "name=eq."+encodeURIComponent(ownerName)+"&select=telegram_id,name&limit=1");
-              if(g && g.ok && Array.isArray(g.data) && g.data.length && g.data[0].telegram_id) return {id: String(g.data[0].telegram_id), name: ownerName};
-            }
-            // Fallback: если author_id есть, но не цифры (dev_...) — пробуем найти профиль по telegram_id
-            if(post.author_id){
-              let g2 = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "profiles", "telegram_id=eq."+encodeURIComponent(String(post.author_id))+"&select=telegram_id,name&limit=1");
-              if(g2 && g2.ok && Array.isArray(g2.data) && g2.data.length) return {id: String(g2.data[0].telegram_id), name: String(g2.data[0].name||ownerName)};
-            }
-            return {id:"", name: ownerName};
-          }catch(e){ return {id:"", name:""}; }
-        }
-        async function sendBellNotif(ownerId, ownerName, type, postId, commentId, text){
-          try{
-            if(!ownerId) return;
-            // Не шлём самому себе, если совпали И ID, И ник (BELL-3). Если ник другой — это тест с другим ником, шлём.
-            if(String(ownerId)===String(v.telegram_id) && (!ownerName || ownerName===userName)) return;
-            let payload = {user_id: String(ownerId), recipient_tg_id: String(ownerId), recipient_name: ownerName||userName||"Гость", actor_id: String(v.telegram_id), actor_tg_id: String(v.telegram_id), actor_name: userName, type: type, post_id: postId?String(postId):null, comment_id: commentId?String(commentId):null, text: String(text||"").slice(0,500), is_read: false};
-            await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "POST", "notifications", "", payload);
-          }catch(e){}
-        }
-        if(url.pathname === "/react"){
-          let postId = String(body.post_id||body.pid||"").trim();
-          let type = String(body.type||"").trim().slice(0,10);
-          if(!postId || !type) return json({ok:false, error:"no post_id/type"}, 400);
-          // Проверить, есть ли уже такой лайк
-          let ex = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "reactions", "post_id=eq."+encodeURIComponent(postId)+"&user_id=eq."+encodeURIComponent(userName)+"&type=eq."+encodeURIComponent(type)+"&select=id&limit=1");
-          if(ex && ex.ok && Array.isArray(ex.data) && ex.data.length){
-            let del = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "DELETE", "reactions", "id=eq."+encodeURIComponent(String(ex.data[0].id)));
-            return json({ok:true, action:"react", removed:true, post_id: postId});
-          } else {
-            let ins = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "POST", "reactions", "", {post_id: postId, user_id: userName, type: type, created_at: new Date().toISOString()});
-            if(!ins || !ins.ok){
-              // Если нет колонки created_at - пробуем без неё
-              let ins2 = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "POST", "reactions", "", {post_id: postId, user_id: userName, type: type});
-              if(!ins2 || !ins2.ok) return json({ok:false, error:"react insert failed"}, 500);
-            }
-            // Воркер сам шлёт уведомление владельцу поста (фикс колокольчика админа)
-            try{
-              let pg = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "posts", "id=eq."+encodeURIComponent(postId)+"&select=author_id,author_name&limit=1");
-              let postRow = (pg && pg.ok && Array.isArray(pg.data) && pg.data[0]) ? pg.data[0] : null;
-              let ow = await resolveOwnerId(postRow);
-              await sendBellNotif(ow.id, ow.name, "like", postId, null, "оценил твой пост");
-            }catch(e){}
-            return json({ok:true, action:"react", added:true, post_id: postId});
-          }
-        }
-        if(url.pathname === "/comment"){
-          let postId = String(body.post_id||body.pid||"").trim();
-          let text = String(body.text||"").trim().slice(0,500);
-          if(!postId) return json({ok:false, error:"no post_id"}, 400);
-          if(!text) return json({ok:false, error:"empty text"}, 400);
-          if(text.includes("<script") || text.includes("javascript:")) return json({ok:false, error:"bad text"}, 400);
-          let payload = {post_id: postId, author_name: userName, text: text, is_approved: true};
-          if(body.parent_id) payload.parent_id = String(body.parent_id);
-          let ins = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "POST", "comments", "", payload);
-          if(!ins || !ins.ok){
-            // Если нет parent_id - пробуем без него
-            delete payload.parent_id;
-            let ins2 = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "POST", "comments", "", payload);
-            if(!ins2 || !ins2.ok) return json({ok:false, error:"comment insert failed: "+JSON.stringify(ins && ins.data || "")}, 500);
-            ins = ins2;
-          }
-          let row = (ins.data && Array.isArray(ins.data) && ins.data[0]) ? ins.data[0] : (ins.data||{});
-          // Воркер сам шлёт уведомление (фикс колокольчика админа)
-          try{
-            let commentId = row && row.id ? String(row.id) : null;
-            if(payload.parent_id){
-              // Ответ: уведомляем автора родительского коммента
-              let cg = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "comments", "id=eq."+encodeURIComponent(String(payload.parent_id))+"&select=author_name,author_id&limit=1");
-              let parent = (cg && cg.ok && Array.isArray(cg.data) && cg.data[0]) ? cg.data[0] : null;
-              if(parent){
-                let ow2 = {id:"", name: String(parent.author_name||"")};
-                if(parent.author_id && /^\d+$/.test(String(parent.author_id))) ow2.id = String(parent.author_id);
-                else if(parent.author_name){
-                  let gg = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "profiles", "name=eq."+encodeURIComponent(String(parent.author_name))+"&select=telegram_id&limit=1");
-                  if(gg && gg.ok && Array.isArray(gg.data) && gg.data.length) ow2.id = String(gg.data[0].telegram_id||"");
-                }
-                await sendBellNotif(ow2.id, ow2.name, "reply", postId, commentId, text);
-              }
-            } else {
-              let pg2 = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "posts", "id=eq."+encodeURIComponent(postId)+"&select=author_id,author_name&limit=1");
-              let postRow2 = (pg2 && pg2.ok && Array.isArray(pg2.data) && pg2.data[0]) ? pg2.data[0] : null;
-              let ow3 = await resolveOwnerId(postRow2);
-              await sendBellNotif(ow3.id, ow3.name, "comment", postId, commentId, text);
-            }
-          }catch(e){}
-          return json({ok:true, action:"comment", comment: row, post_id: postId});
-        }
-        if(url.pathname === "/delete_comment"){
-          let cid = String(body.comment_id||body.id||"").trim();
-          if(!cid) return json({ok:false, error:"no comment_id"}, 400);
-          let g = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "comments", "id=eq."+encodeURIComponent(cid)+"&select=id,author_name,post_id&limit=1");
-          if(!g || !g.ok || !Array.isArray(g.data) || !g.data.length) return json({ok:false, error:"comment not found"}, 404);
-          let c = g.data[0];
-          if(!v.is_admin && String(c.author_name||"") !== userName) return json({ok:false, error:"not owner"}, 403);
-          let del = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "DELETE", "comments", "id=eq."+encodeURIComponent(cid));
-          if(!del || !del.ok) return json({ok:false, error:"delete failed"}, 500);
-          return json({ok:true, action:"delete_comment", comment_id: cid, post_id: c.post_id});
-        }
-        return json({ok:false, error:"unknown"}, 400);
-      }catch(e){ return json({ok:false, error: String(e)}, 500); }
-    }
-    // === P8-B2: /create_post - создание постов только через воркер ===
-    if(url.pathname === "/create_post" && request.method === "POST"){
-      try{
-        let auth = request.headers.get("Authorization") || "";
-        let token = auth.startsWith("Bearer ") ? auth.slice(7) : "";
-        let v = await p6VerifyToken(token, SESSION_SECRET, ADMIN_ID, SUPABASE_URL, SUPABASE_SERVICE_KEY, BLOCKED_IDS_ENV);
-        if(!v.ok) return json({ok:false, error: v.error||"invalid", blocked: !!v.blocked, revoked: !!v.revoked}, 401);
-        if(!SUPABASE_URL || !SUPABASE_SERVICE_KEY) return json({ok:false, error:"SUPABASE_URL / SERVICE_ROLE_KEY not set"}, 500);
-        let body = await request.json().catch(()=>({}));
-        let profName = "";
-        try{
-          let g = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "profiles", "telegram_id=eq."+encodeURIComponent(v.telegram_id)+"&select=name&limit=1");
-          if(g && g.ok && Array.isArray(g.data) && g.data.length) profName = g.data[0].name||"";
-        }catch(e){}
-        let clientName = String(body.author_name||body.user_name||"").trim().slice(0,50);
-        let userName = clientName || profName;
-        if(!userName || userName==="Гость") return json({ok:false, error:"guest not allowed - выбери ник"}, 400);
-        let tag = String(body.tag_name||"").trim().slice(0,100);
-        let dist = String(body.district||"").trim().slice(0,50);
-        let dsc = String(body.description||"").trim().slice(0,500);
-        let img = String(body.image_url||"").trim();
-        let crew = String(body.crew_name||"").trim().slice(0,50).toUpperCase();
-        let writer = String(body.writer_name||"").trim().slice(0,50);
-        let spot = String(body.spot_type||"").trim().slice(0,30);
-        let isOwn = !!body.is_own;
-        if(!tag) return json({ok:false, error:"no tag"}, 400);
-        if(!img || !img.startsWith("https://")) return json({ok:false, error:"bad image_url"}, 400);
-        if(img.includes("<script") || img.includes("javascript:")) return json({ok:false, error:"bad image_url"}, 400);
-        // Анти-спам: 5 постов за 24 часа, админу без лимита
-        if(!v.is_admin){
-          try{
-            let since = new Date(Date.now()-24*3600*1000).toISOString();
-            let cnt = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "posts", "author_id=eq."+encodeURIComponent(String(v.telegram_id))+"&created_at=gte."+encodeURIComponent(since)+"&select=id");
-            let n = (cnt && cnt.ok && Array.isArray(cnt.data)) ? cnt.data.length : 0;
-            if(n>=5) return json({ok:false, error:"limit: 5 постов за 24 часа"}, 429);
-          }catch(e){}
-        }
-        let approved = !!v.is_admin;
-        let payload = {author_name: userName, author_id: String(v.telegram_id), tag_name: tag, district: dist, description: dsc, image_url: img, is_approved: approved, views: 0, author_role: String(body.author_role||"user").slice(0,20), is_own: isOwn, crew_name: crew||null, writer_name: writer||null, spot_type: spot||null};
-        let ins = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "POST", "posts", "", payload);
-        if(!ins || !ins.ok){
-          let msg = JSON.stringify(ins && ins.data || "");
-          // Если нет spot_type - пробуем без него
-          if(msg.includes("spot_type")){
-            delete payload.spot_type;
-            payload.description = (payload.description||"") + (spot ? " ["+spot+"]" : "");
-            ins = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "POST", "posts", "", payload);
-            msg = JSON.stringify(ins && ins.data || "");
-          }
-          // Если нет crew/writer - пробуем без них, склеиваем в tag_name как раньше
-          if((!ins || !ins.ok) && (msg.includes("crew_name") || msg.includes("writer_name"))){
-            let tag2 = (crew?crew+" • ":"") + (writer?writer+" • ":"") + tag;
-            delete payload.crew_name; delete payload.writer_name;
-            payload.tag_name = tag2;
-            ins = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "POST", "posts", "", payload);
-          }
-          if(!ins || !ins.ok) return json({ok:false, error:"create_post failed"}, 500);
-        }
-        let row = (ins.data && Array.isArray(ins.data) && ins.data[0]) ? ins.data[0] : (ins.data||{});
-        return json({ok:true, action:"create_post", post: row, approved: approved});
-      }catch(e){ return json({ok:false, error: String(e)}, 500); }
-    }
-    // === P8-C: /save_profile и /toggle_save - профиль и закладки через воркер ===
-    if((url.pathname === "/save_profile" || url.pathname === "/toggle_save") && request.method === "POST"){
-      try{
-        let auth = request.headers.get("Authorization") || "";
-        let token = auth.startsWith("Bearer ") ? auth.slice(7) : "";
-        let v = await p6VerifyToken(token, SESSION_SECRET, ADMIN_ID, SUPABASE_URL, SUPABASE_SERVICE_KEY, BLOCKED_IDS_ENV);
-        if(!v.ok) return json({ok:false, error: v.error||"invalid", blocked: !!v.blocked, revoked: !!v.revoked}, 401);
-        if(!SUPABASE_URL || !SUPABASE_SERVICE_KEY) return json({ok:false, error:"SUPABASE_URL / SERVICE_ROLE_KEY not set"}, 500);
-        let body = await request.json().catch(()=>({}));
-        if(url.pathname === "/toggle_save"){
-          let pid = String(body.post_id||body.pid||"").trim();
-          if(!pid) return json({ok:false, error:"no post_id"}, 400);
-          // Имя берём из сайта (myName), fallback из профиля по telegram_id
-          let profN = "";
-          try{ let g = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "profiles", "telegram_id=eq."+encodeURIComponent(v.telegram_id)+"&select=name&limit=1"); if(g && g.ok && Array.isArray(g.data) && g.data.length) profN = g.data[0].name||""; }catch(e){}
-          let actor = String(body.user_name||body.author_name||"").trim().slice(0,50) || profN;
-          if(!actor || actor==="Гость") return json({ok:false, error:"guest not allowed"}, 400);
-          let ex = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "profile_saves", "user_name=eq."+encodeURIComponent(actor)+"&post_id=eq."+encodeURIComponent(pid)+"&select=id&limit=1");
-          if(ex && ex.ok && Array.isArray(ex.data) && ex.data.length){
-            await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "DELETE", "profile_saves", "id=eq."+encodeURIComponent(String(ex.data[0].id)));
-            return json({ok:true, action:"toggle_save", saved:false, post_id: pid});
-          } else {
-            let ins = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "POST", "profile_saves", "", {user_name: actor, post_id: pid});
-            if(!ins || !ins.ok) return json({ok:false, error:"toggle_save failed"}, 500);
-            return json({ok:true, action:"toggle_save", saved:true, post_id: pid});
-          }
-        }
-        // /save_profile
-        let oldName = String(body.old_name||body.author_name||"").trim().slice(0,50);
-        let newName = String(body.new_name||body.name||"").trim().slice(0,50);
-        if(!newName) return json({ok:false, error:"no new_name"}, 400);
-        if(newName==="Гость") return json({ok:false, error:"bad name"}, 400);
-        if(newName.includes("<") || newName.includes(">") || newName.includes("javascript:")) return json({ok:false, error:"bad name"}, 400);
-        let years = body.years ? parseInt(body.years) : null;
-        let bio = String(body.bio||"").trim().slice(0,500);
-        let inst = String(body.instagram||body.inst||"").trim().slice(0,200);
-        let tg = String(body.telegram||body.tg||"").trim().slice(0,200);
-        let vk = String(body.vk||"").trim().slice(0,200);
-        let role = String(body.role||"writer").trim().slice(0,20);
-        let cover = (body.cover_url===null || body.cover_url===undefined) ? null : String(body.cover_url||"").trim().slice(0,500);
-        // Найти свой профиль по telegram_id
-        let own = null;
-        try{
-          let g = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "profiles", "telegram_id=eq."+encodeURIComponent(String(v.telegram_id))+"&select=*&limit=1");
-          if(g && g.ok && Array.isArray(g.data) && g.data.length) own = g.data[0];
-        }catch(e){}
-        let effectiveOld = own ? String(own.name||"") : oldName;
-        // Если переименование и имя занято другим telegram_id - отклонить
-        if(newName !== effectiveOld){
-          let chk = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "profiles", "name=eq."+encodeURIComponent(newName)+"&select=telegram_id,name&limit=5");
-          if(chk && chk.ok && Array.isArray(chk.data)){
-            let clash = chk.data.find(function(pr){ let t = String(pr.telegram_id||""); return t && t !== String(v.telegram_id); });
-            if(clash) return json({ok:false, error:"name taken - этот ник уже занят"}, 409);
-          }
-        }
-        let fields = {name: newName, years: years, bio: bio, instagram: inst, telegram: tg, vk: vk, role: role};
-        if(cover) fields.cover_url = cover;
-        let savedProfile = null;
-        if(own && own.id){
-          let up = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "profiles", "id=eq."+encodeURIComponent(String(own.id)), fields);
-          if(!up || !up.ok) return json({ok:false, error:"save_profile failed"}, 500);
-          savedProfile = (up.data && Array.isArray(up.data) && up.data[0]) ? up.data[0] : own;
-        } else {
-          // Нет своего профиля - сначала подхватить свободный профиль с тем же именем (без telegram_id), а не создавать дубль
-          let freeToAdopt = null;
-          try{
-            let gf = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "profiles", "name=eq."+encodeURIComponent(newName)+"&select=*&limit=1");
-            if(gf && gf.ok && Array.isArray(gf.data) && gf.data.length && !gf.data[0].telegram_id) freeToAdopt = gf.data[0];
-            if(!freeToAdopt && effectiveOld && effectiveOld!==newName){
-              let gf2 = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "profiles", "name=eq."+encodeURIComponent(effectiveOld)+"&select=*&limit=1");
-              if(gf2 && gf2.ok && Array.isArray(gf2.data) && gf2.data.length && !gf2.data[0].telegram_id) freeToAdopt = gf2.data[0];
-            }
-          }catch(e){}
-          if(freeToAdopt && freeToAdopt.id){
-            let adoptFields = Object.assign({}, fields, {telegram_id: String(v.telegram_id)});
-            let upA = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "profiles", "id=eq."+encodeURIComponent(String(freeToAdopt.id)), adoptFields);
-            if(!upA || !upA.ok) return json({ok:false, error:"save_profile failed"}, 500);
-            savedProfile = (upA.data && Array.isArray(upA.data) && upA.data[0]) ? upA.data[0] : freeToAdopt;
-            // После подхвата - переименование уже учтено в fields, но посты ещё со старого имени
-            if(effectiveOld && effectiveOld!==newName){
-              try{
-                await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "posts", "author_name=eq."+encodeURIComponent(effectiveOld)+"&author_id=eq."+encodeURIComponent(String(v.telegram_id)), {author_name: newName});
-                await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "posts", "author_name=eq."+encodeURIComponent(effectiveOld)+"&author_id=is.null", {author_name: newName});
-                await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "reactions", "user_id=eq."+encodeURIComponent(effectiveOld), {user_id: newName});
-                await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "comments", "author_name=eq."+encodeURIComponent(effectiveOld), {author_name: newName});
-                await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "profile_saves", "user_name=eq."+encodeURIComponent(effectiveOld), {user_name: newName});
-              }catch(e){}
-            }
-            return json({ok:true, action:"save_profile", profile: savedProfile, renamed: !!(effectiveOld && effectiveOld!==newName), old_name: effectiveOld, new_name: newName});
-          }
-          // Нет своего профиля - создаём, если имя свободно
-          let chk2 = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "profiles", "name=eq."+encodeURIComponent(newName)+"&select=id&limit=1");
-          if(chk2 && chk2.ok && Array.isArray(chk2.data) && chk2.data.length) return json({ok:false, error:"name taken - этот ник уже занят"}, 409);
-          let payload = Object.assign({}, fields, {telegram_id: String(v.telegram_id), titles: [], is_legend: false, bonus_xp: 0});
-          let ins = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "POST", "profiles", "on_conflict=name", payload);
-          if(!ins || !ins.ok) return json({ok:false, error:"save_profile failed"}, 500);
-          savedProfile = (ins.data && Array.isArray(ins.data) && ins.data[0]) ? ins.data[0] : payload;
-        }
-        // Если переименование - обновить все свои записи со старого имени на новое
-        if(effectiveOld && effectiveOld !== newName){
-          try{
-            // Посты: свои (author_id=мой) + старые без author_id
-            await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "posts", "author_name=eq."+encodeURIComponent(effectiveOld)+"&author_id=eq."+encodeURIComponent(String(v.telegram_id)), {author_name: newName});
-            await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "posts", "author_name=eq."+encodeURIComponent(effectiveOld)+"&author_id=is.null", {author_name: newName});
-            await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "reactions", "user_id=eq."+encodeURIComponent(effectiveOld), {user_id: newName});
-            await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "comments", "author_name=eq."+encodeURIComponent(effectiveOld), {author_name: newName});
-            await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "profile_saves", "user_name=eq."+encodeURIComponent(effectiveOld), {user_name: newName});
-            await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "notifications", "actor_name=eq."+encodeURIComponent(effectiveOld), {actor_name: newName});
-            await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "notifications", "recipient_name=eq."+encodeURIComponent(effectiveOld), {recipient_name: newName});
-          }catch(e){}
-        }
-        return json({ok:true, action:"save_profile", profile: savedProfile, renamed: !!(effectiveOld && effectiveOld!==newName), old_name: effectiveOld, new_name: newName});
-      }catch(e){ return json({ok:false, error: String(e)}, 500); }
-    }
-    // === /send - отправка в канал + архив форум, только по сессии админа ===
     if(url.pathname === "/send" && request.method === "POST"){
       try{
-        let auth = request.headers.get("Authorization") || "";
-        let token = auth.startsWith("Bearer ") ? auth.slice(7) : "";
-        // P6: проверка подписи + срок + блок + отзыв в одном месте
-        let _v = await p6VerifyToken(token, SESSION_SECRET, ADMIN_ID, SUPABASE_URL, SUPABASE_SERVICE_KEY, BLOCKED_IDS_ENV);
-        if(!_v.ok) return json({ok:false, error: _v.error||"invalid", blocked: !!_v.blocked, revoked: !!_v.revoked}, _v.blocked ? 403 : 401);
-        if(!_v.is_admin) return json({ok:false, error:"not admin"}, 403);
+        let token = getBearer(request);
+        let telegramId = await verifySessionToken(token, SESSION_SECRET);
+        if(!telegramId) return json({ok:false, error:"bad token"}, 401);
+        if(await isBlocked(telegramId, env)) return json({ok:false, error:"blocked"}, 403);
+        if(telegramId !== ADMIN_ID) return json({ok:false, error:"not admin"}, 403);
         let body = await request.json().catch(()=>({}));
         let author = body.author || "";
         let title = body.title || body.tag || "";
         let crew = body.crew || "";
-        let photo = body.photo || body.imgUrl || body.image_url || "";
-        let comment = body.comment || body.year || "";
-        if(!photo) return json({ok:false, error:"no photo"}, 400);
-        let cap = (crew?`👥 ${crew} `:'') + `🎨 ${title} | ${comment}\n👤 ${author}`;
-        // helper: sendPhoto с fallback - если Telegram не смог скачать фото по URL, качаем байты в воркере и шлём multipart
-        async function sendPhotoTG(chatId, threadId){
+        let photo = body.photo || body.image_url || "";
+        let desc = body.description || "";
+        let cap = `RZN • ${crew} • ${title}\nАвтор: ${author}\n${desc}`.trim();
+        const sendPhotoTG = async (chatId, threadId) => {
           let body0 = {chat_id: chatId, photo: photo, caption: cap};
           if(threadId!==null && threadId!==undefined) body0.message_thread_id = threadId;
           let r = await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/sendPhoto`, {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(body0)});
           let j = await r.json().catch(()=>({ok:false, description:"no json"}));
           if(j.ok) return j;
-          let desc = String(j.description||"");
-          if(desc.indexOf("failed to get HTTP URL")!==-1 || desc.indexOf("wrong HTTP URL")!==-1){
+          let d = String(j.description||"");
+          if(d.indexOf("failed to get HTTP URL")!==-1 || d.indexOf("wrong HTTP URL")!==-1){
             try{
-              let pr = await fetch(photo);
-              if(!pr.ok) return j;
+              let pr = await fetch(photo); if(!pr.ok) return j;
               let buf = await pr.arrayBuffer();
               let fd = new FormData();
               fd.append("chat_id", String(chatId));
@@ -638,26 +168,188 @@ export default {
               fd.append("caption", cap);
               fd.append("photo", new Blob([buf], {type:"image/jpeg"}), "photo.jpg");
               let r2 = await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/sendPhoto`, {method:"POST", body: fd});
-              let j2 = await r2.json().catch(()=>({ok:false, description:"no json multipart"}));
-              return j2;
+              return await r2.json().catch(()=>({ok:false, description:"no json multipart"}));
             }catch(e){ return j; }
           }
           return j;
-        }
-        // 1. В канал
+        };
         let j1 = await sendPhotoTG("@rzn_graffiti_archive", null);
-        // 2. В форум архив
         let THREADS_MAP = {"JUST":19,"ДЖАСТ":5,"NGL":6,"HGK":7,"ОПА":342,"OPA":342};
         let upper = (crew+" "+title).toUpperCase();
-        let target = null;
-        for(const k in THREADS_MAP){ if(upper.includes(k)){ target=THREADS_MAP[k]; break; } }
+        let target = null; for(const k in THREADS_MAP){ if(upper.includes(k)){ target=THREADS_MAP[k]; break; } }
         let j2 = await sendPhotoTG(FORUM_CHAT_ID, target);
         let chOk = !!j1.ok, foOk = !!j2.ok;
-        let errMsg = "";
-        if(!chOk && j1.description) errMsg += "канал: " + j1.description + " ";
-        if(!foOk && j2.description) errMsg += "форум: " + j2.description;
-        errMsg = errMsg.trim();
-        return json({ok: (chOk && foOk), channel: j1, forum: j2, channel_ok: chOk, forum_ok: foOk, error: errMsg || (chOk&&foOk ? "" : "telegram fail"), channel_msg_id: j1.result ? j1.result.message_id : null, forum_msg_id: j2.result ? j2.result.message_id : null});
+        return json({ok: (chOk && foOk), channel: j1, forum: j2, channel_ok: chOk, forum_ok: foOk, error: (!chOk||!foOk) ? ((j1.description||"")+" "+(j2.description||"")).trim() : "", channel_msg_id: j1.result ? j1.result.message_id : null, forum_msg_id: j2.result ? j2.result.message_id : null});
+      }catch(e){ return json({ok:false, error: String(e)}, 500); }
+    }
+
+    if(url.pathname.startsWith("/api/")){
+      try{
+        let token = getBearer(request);
+        let telegramId = await verifySessionToken(token, SESSION_SECRET);
+        if(!telegramId) return json({ok:false, error:"bad token or expired"}, 401);
+        if(await isBlocked(telegramId, env)) return json({ok:false, error:"blocked"}, 403);
+        let body = await request.json().catch(()=>({}));
+        let isAdmin = telegramId === ADMIN_ID;
+        let path = url.pathname;
+
+        if(path === "/api/profile/get"){
+          let r = await sb(env, "profiles", `?telegram_id=eq.${encodeURIComponent(body.telegram_id || telegramId)}&select=*`);
+          return json({ok:true, data: r.data});
+        }
+        if(path === "/api/profile/save"){
+          let upd = {};
+          if(body.bio !== undefined) upd.bio = body.bio;
+          if(body.name !== undefined) upd.name = body.name;
+          if(body.display_name !== undefined) upd.display_name = body.display_name;
+          if(body.avatar_url !== undefined) upd.avatar_url = body.avatar_url;
+          if(body.username !== undefined) upd.username = body.username;
+          let r = await sb(env, "profiles", `?telegram_id=eq.${encodeURIComponent(telegramId)}`, "PATCH", upd);
+          if(!r.ok) return json({ok:false, error:"profile save failed", details: r.data}, 400);
+          return json({ok:true, data: r.data});
+        }
+        if(path === "/api/profile/rename"){
+          if(!body.name) return json({ok:false, error:"no name"}, 400);
+          let r = await sb(env, "profiles", `?telegram_id=eq.${encodeURIComponent(telegramId)}`, "PATCH", {name: body.name});
+          if(!r.ok) return json({ok:false, error:"rename failed", details: r.data}, 400);
+          return json({ok:true, data: r.data});
+        }
+        if(path === "/api/bookmarks/toggle"){
+          let targetId = body.target_id || body.saved_id || body.profile_id;
+          if(!targetId) return json({ok:false, error:"no target"}, 400);
+          let ex = await sb(env, "profile_saves", `?saver_id=eq.${encodeURIComponent(telegramId)}&saved_id=eq.${encodeURIComponent(targetId)}&select=id`);
+          if(Array.isArray(ex.data) && ex.data.length > 0){
+            await sb(env, "profile_saves", `?id=eq.${ex.data[0].id}`, "DELETE");
+            return json({ok:true, saved:false});
+          } else {
+            let ins = await sb(env, "profile_saves", "", "POST", {saver_id: telegramId, saved_id: String(targetId), created_at: new Date().toISOString()});
+            if(!ins.ok) return json({ok:false, error:"save failed", details: ins.data}, 400);
+            return json({ok:true, saved:true});
+          }
+        }
+        if(path === "/api/bookmarks/list"){
+          let r = await sb(env, "profile_saves", `?saver_id=eq.${encodeURIComponent(telegramId)}&select=*&order=created_at.desc`);
+          return json({ok:true, data: r.data});
+        }
+        if(path === "/api/posts/create"){
+          let lim = await checkPostsLimit(env, telegramId);
+          if(!lim.ok) return json({ok:false, error:"daily limit 30 posts", count: lim.count}, 429);
+          let post = body.post || body;
+          let payload = {
+            author_id: telegramId,
+            author_name: post.author_name || post.author || "",
+            tag_name: post.tag_name || post.title || "",
+            district: post.district || "",
+            image_url: post.image_url || post.photo || "",
+            description: post.description || "",
+            crew: post.crew || "",
+            crew_name: post.crew_name || post.crew || "",
+            writer_name: post.writer_name || post.author_name || "",
+            year: post.year || new Date().getFullYear(),
+            spot_type: post.spot_type || "",
+            is_approved: false,
+            created_at: new Date().toISOString()
+          };
+          let r = await sb(env, "posts", "", "POST", payload);
+          if(!r.ok) return json({ok:false, error:"post create failed", details: r.data}, 400);
+          return json({ok:true, data: r.data});
+        }
+        if(path === "/api/posts/approve"){
+          if(!isAdmin) return json({ok:false, error:"not admin"}, 403);
+          let r = await sb(env, "posts", `?id=eq.${encodeURIComponent(body.post_id || body.id)}`, "PATCH", {is_approved: true});
+          await auditLog(env, telegramId, "approve_post", body.post_id || body.id, "");
+          return json({ok:true, data: r.data});
+        }
+        if(path === "/api/posts/delete"){
+          let pid = body.post_id || body.id;
+          if(!isAdmin){
+            let chk = await sb(env, "posts", `?id=eq.${encodeURIComponent(pid)}&select=author_id`);
+            if(!Array.isArray(chk.data) || !chk.data[0] || String(chk.data[0].author_id) !== String(telegramId)) return json({ok:false, error:"not owner"}, 403);
+          }
+          let r = await sb(env, "posts", `?id=eq.${encodeURIComponent(pid)}`, "DELETE");
+          if(isAdmin) await auditLog(env, telegramId, "delete_post", pid, "");
+          return json({ok:true, data: r.data});
+        }
+        if(path === "/api/comments/create"){
+          let payload = { post_id: body.post_id, author_id: telegramId, author_name: body.author_name || "", text: body.text || body.comment || "", created_at: new Date().toISOString() };
+          let r = await sb(env, "comments", "", "POST", payload);
+          if(!r.ok) return json({ok:false, error:"comment failed", details: r.data}, 400);
+          try{
+            let p = await sb(env, "posts", `?id=eq.${encodeURIComponent(body.post_id)}&select=author_id`);
+            if(Array.isArray(p.data) && p.data[0] && String(p.data[0].author_id) !== String(telegramId)){
+              await sb(env, "notifications", "", "POST", { recipient_id: String(p.data[0].author_id), actor_id: telegramId, actor_name: body.author_name || "", type: "comment", post_id: body.post_id, is_read: false, created_at: new Date().toISOString() });
+            }
+          }catch(e){}
+          return json({ok:true, data: r.data});
+        }
+        if(path === "/api/comments/delete"){
+          let cid = body.comment_id || body.id;
+          if(!isAdmin){
+            let chk = await sb(env, "comments", `?id=eq.${encodeURIComponent(cid)}&select=author_id`);
+            if(!Array.isArray(chk.data) || !chk.data[0] || String(chk.data[0].author_id) !== String(telegramId)) return json({ok:false, error:"not owner"}, 403);
+          }
+          let r = await sb(env, "comments", `?id=eq.${encodeURIComponent(cid)}`, "DELETE");
+          return json({ok:true, data: r.data});
+        }
+        if(path === "/api/reactions/toggle" || path === "/api/likes/toggle"){
+          let postId = body.post_id || body.id;
+          let ex = await sb(env, "reactions", `?post_id=eq.${encodeURIComponent(postId)}&user_id=eq.${encodeURIComponent(telegramId)}&select=id`);
+          if(Array.isArray(ex.data) && ex.data.length > 0){
+            await sb(env, "reactions", `?id=eq.${ex.data[0].id}`, "DELETE");
+            return json({ok:true, liked:false});
+          } else {
+            let ins = await sb(env, "reactions", "", "POST", { post_id: postId, user_id: telegramId, type: "like", created_at: new Date().toISOString() });
+            if(!ins.ok) return json({ok:false, error:"like failed", details: ins.data}, 400);
+            try{
+              let p = await sb(env, "posts", `?id=eq.${encodeURIComponent(postId)}&select=author_id`);
+              if(Array.isArray(p.data) && p.data[0] && String(p.data[0].author_id) !== String(telegramId)){
+                await sb(env, "notifications", "", "POST", { recipient_id: String(p.data[0].author_id), actor_id: telegramId, actor_name: body.author_name || "", type: "like", post_id: postId, is_read: false, created_at: new Date().toISOString() });
+              }
+            }catch(e){}
+            return json({ok:true, liked:true});
+          }
+        }
+        if(path === "/api/notifications/list"){
+          let r = await sb(env, "notifications", `?recipient_id=eq.${encodeURIComponent(telegramId)}&select=*&order=created_at.desc&limit=50`);
+          return json({ok:true, data: r.data});
+        }
+        if(path === "/api/notifications/mark-all-read" || path === "/api/notifications/mark-read"){
+          let r = await sb(env, "notifications", `?recipient_id=eq.${encodeURIComponent(telegramId)}&is_read=eq.false`, "PATCH", {is_read: true});
+          return json({ok:true, data: r.data});
+        }
+        if(path === "/api/admin/block"){
+          if(!isAdmin) return json({ok:false, error:"not admin"}, 403);
+          let target = body.telegram_id || body.target_id;
+          let r = await sb(env, "blocked_users", "", "POST", { telegram_id: String(target), reason: body.reason || "", blocked_by: "admin", blocked_by_telegram_id: telegramId, blocked_at: new Date().toISOString() });
+          await sb(env, "profiles", `?telegram_id=eq.${encodeURIComponent(target)}`, "PATCH", {is_blocked: true});
+          await auditLog(env, telegramId, "block", target, body.reason || "");
+          return json({ok:true, data: r.data});
+        }
+        if(path === "/api/admin/unblock"){
+          if(!isAdmin) return json({ok:false, error:"not admin"}, 403);
+          let target = body.telegram_id || body.target_id;
+          let r = await sb(env, "blocked_users", `?telegram_id=eq.${encodeURIComponent(target)}`, "DELETE");
+          await sb(env, "profiles", `?telegram_id=eq.${encodeURIComponent(target)}`, "PATCH", {is_blocked: false});
+          await auditLog(env, telegramId, "unblock", target, "");
+          return json({ok:true, data: r.data});
+        }
+        if(path === "/api/admin/kick"){
+          if(!isAdmin) return json({ok:false, error:"not admin"}, 403);
+          let target = body.telegram_id || body.target_id;
+          await sb(env, "blocked_users", "", "POST", { telegram_id: String(target), reason: "kick", blocked_by: "admin", blocked_by_telegram_id: telegramId, blocked_at: new Date().toISOString() });
+          await auditLog(env, telegramId, "kick", target, "");
+          return json({ok:true});
+        }
+        if(body.table){
+          if(body.table === "posts" && (body.method === "POST")){
+            let lim = await checkPostsLimit(env, telegramId);
+            if(!lim.ok) return json({ok:false, error:"daily limit 30 posts", count: lim.count}, 429);
+          }
+          let r = await sb(env, body.table, body.query || "", body.method || "GET", body.body || null);
+          return json({ok: r.ok, data: r.data, status: r.status});
+        }
+
+        return json({ok:false, error:"unknown api path: "+path}, 404);
       }catch(e){ return json({ok:false, error: String(e)}, 500); }
     }
 
@@ -666,29 +358,16 @@ export default {
       const txt = await res.text();
       try{ return JSON.parse(txt); }catch(e){ return {ok:false, raw:txt}; }
     };
-
-    // === Telegram webhook - звёзды /id /start (как в v14) ===
-    if(request.method === "GET"){
-      // Не шлем сообщение при каждом GET в v16, чтобы не спамить - просто пинг
-      return new Response("v18 P6 FINAL ok - /auth /check /block ready", {status:200});
-    }
-
-    // FIX_SECURITY: если задан TELEGRAM_WEBHOOK_SECRET - принимаем вебхук только с этим заголовком от Telegram
+    if(request.method === "GET") return new Response("v17 30DAYS ok - /auth ready", {status:200});
     if(WEBHOOK_SECRET){
       let _h = request.headers.get("X-Telegram-Bot-Api-Secret-Token") || "";
       if(_h !== WEBHOOK_SECRET) return new Response("forbidden", {status:403});
     }
     try{
       const update = await request.json();
-      if(update.pre_checkout_query){
-        await api("answerPreCheckoutQuery", {pre_checkout_query_id: update.pre_checkout_query.id, ok:true});
-        return new Response("ok", {status:200});
-      }
+      if(update.pre_checkout_query){ await api("answerPreCheckoutQuery", {pre_checkout_query_id: update.pre_checkout_query.id, ok:true}); return new Response("ok", {status:200}); }
       if(update.callback_query){
-        const cb = update.callback_query;
-        const data = cb.data || "";
-        const chatId = cb.message?.chat?.id || cb.from.id;
-        const msgThread = cb.message?.message_thread_id;
+        const cb = update.callback_query; const data = cb.data || ""; const chatId = cb.message?.chat?.id || cb.from.id; const msgThread = cb.message?.message_thread_id;
         if(data.startsWith("donate_")){
           const amount = parseInt(data.split("_")[1]);
           const tiers = {50:{title:"WRITER — RZN", desc:"Бейдж у ника"},150:{title:"BOMBER — RZN", desc:"Цветной ник + без модерации"},300:{title:"KING — RZN", desc:"Приватный архив + стена почёта"},500:{title:"LEGEND — RZN", desc:"Всё + оцифровка плёнок и зин"}};
@@ -697,38 +376,27 @@ export default {
           let inv = {chat_id: chatId, title: `${t.title} — Поддержка`, description: t.desc, payload: data, currency:"XTR", prices:[{label:"Поддержка", amount}]};
           if(msgThread) inv.message_thread_id = msgThread;
           await api("sendInvoice", inv);
-        } else {
-          await api("answerCallbackQuery", {callback_query_id: cb.id, text:"Кнопка работает!"});
-        }
+        } else { await api("answerCallbackQuery", {callback_query_id: cb.id, text:"Кнопка работает!"}); }
         return new Response("ok", {status:200});
       }
       if(update.message?.successful_payment){
-        const msg = update.message;
-        const pay = msg.successful_payment;
-        const amount = pay.total_amount;
-        let level="WRITER";
-        if(pay.invoice_payload.includes("500")) level="LEGEND";
-        else if(pay.invoice_payload.includes("300")) level="KING";
-        else if(pay.invoice_payload.includes("150")) level="BOMBER";
+        const msg = update.message; const pay = msg.successful_payment; const amount = pay.total_amount;
+        let level="WRITER"; if(pay.invoice_payload.includes("500")) level="LEGEND"; else if(pay.invoice_payload.includes("300")) level="KING"; else if(pay.invoice_payload.includes("150")) level="BOMBER";
         await api("sendMessage", {chat_id: msg.chat.id, text: `Ты теперь ${level}! Спасибо за ${amount} ⭐`, message_thread_id: msg.message_thread_id});
         try{ await api("sendMessage", {chat_id: FORUM_CHAT_ID, text: `Донат ${amount} ⭐ от @${msg.from.username||msg.from.first_name} — ${level}`}); }catch(e){}
         return new Response("ok", {status:200});
       }
       if(update.message){
-        const text = (update.message.text||"").trim();
-        const chatId = update.message.chat.id;
-        const threadId = update.message.message_thread_id;
+        const text = (update.message.text||"").trim(); const chatId = update.message.chat.id; const threadId = update.message.message_thread_id;
         if(text.startsWith("/id")){
           let p = {chat_id: chatId, text: `Chat ID: ${chatId}\nThread ID: ${threadId||"General (без ID)"}`, reply_to_message_id: update.message.message_id};
           if(threadId) p.message_thread_id = threadId;
-          await api("sendMessage", p);
-          return new Response("ok", {status:200});
+          await api("sendMessage", p); return new Response("ok", {status:200});
         }
         if(text.startsWith("/start") || text.startsWith("/donate") || text.toLowerCase().includes("донат")){
           let p = {chat_id: chatId, text: `RZN GRAFFITI ARCHIVE ⭐\nАрхив держится на энтузиазме.\nВыбери уровень:`, reply_markup:{inline_keyboard:[[{text:"WRITER — 50 ⭐", callback_data:"donate_50"}],[{text:"BOMBER — 150 ⭐", callback_data:"donate_150"}],[{text:"KING — 300 ⭐", callback_data:"donate_300"}],[{text:"LEGEND — 500 ⭐", callback_data:"donate_500"}]]}};
           if(threadId) p.message_thread_id = threadId;
-          await api("sendMessage", p);
-          return new Response("ok", {status:200});
+          await api("sendMessage", p); return new Response("ok", {status:200});
         }
       }
       return new Response("ok", {status:200});
