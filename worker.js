@@ -137,12 +137,12 @@ export default {
     // /api/profile/save -> /save_profile, /api/bookmarks/toggle -> /toggle_save, /api/comments/delete -> /delete_comment
     try{
       let _ap = url.pathname;
-      let _map = {"/api/admin/block":"/block","/api/admin/unblock":"/unblock","/api/admin/kick":"/revoke","/api/admin/list_blocked":"/list_blocked","/api/check":"/check","/api/comments/create":"/comment","/api/comments/delete":"/delete_comment","/api/reactions/toggle":"/react","/api/likes/toggle":"/react","/api/posts/create":"/create_post","/api/profile/save":"/save_profile","/api/bookmarks/toggle":"/toggle_save","/api/admin_action":"/admin_action"};
+      let _map = {"/api/admin/block":"/block","/api/admin/unblock":"/unblock","/api/admin/kick":"/revoke","/api/admin/list_blocked":"/list_blocked","/api/check":"/check","/api/comments/create":"/comment","/api/comments/delete":"/delete_comment","/api/reactions/toggle":"/react","/api/likes/toggle":"/react","/api/posts/create":"/create_post","/api/profile/save":"/save_profile","/api/feed":"/feed","/api/bookmarks/toggle":"/toggle_save","/api/admin_action":"/admin_action"};
       if(_map[_ap]){ url.pathname = _map[_ap]; }
       // generic /api/admin/* fallback: /api/admin/X -> /X if X is known legacy
       if(!_map[_ap] && _ap.startsWith("/api/")){
         let _tail = _ap.slice(5);
-        if(["/block","/unblock","/revoke","/list_blocked","/check","/comment","/delete_comment","/react","/create_post","/save_profile","/toggle_save","/admin_action"].includes(_tail)) url.pathname = _tail;
+        if(["/block","/unblock","/revoke","/list_blocked","/check","/comment","/delete_comment","/react","/create_post","/save_profile","/toggle_save","/admin_action","/feed"].includes(_tail)) url.pathname = _tail;
       }
     }catch(e){}
     // FIX_SECURITY: без SESSION_SECRET - fail closed
@@ -150,7 +150,7 @@ export default {
 
     // === /health - проверка переменных ===
     if((url.pathname === "/" || url.pathname === "/health") && request.method === "GET"){
-      return json({ok:true, version:"v26 P8-C FIX2 + CORS* + 30DAYS + LEGACY+API", auth:"ready", has_admin: !!ADMIN_ID, has_supabase: !!(SUPABASE_URL && SUPABASE_SERVICE_KEY), has_supabase_url: !!SUPABASE_URL, has_service_key: !!SUPABASE_SERVICE_KEY, has_bot: !!BOT_TOKEN, has_session_secret: !!SESSION_SECRET});
+      return json({ok:true, version:"v27 FEED VIA WORKER + P8-C FIX2 + CORS* + 30DAYS + LEGACY+API", auth:"ready", has_admin: !!ADMIN_ID, has_supabase: !!(SUPABASE_URL && SUPABASE_SERVICE_KEY), has_supabase_url: !!SUPABASE_URL, has_service_key: !!SUPABASE_SERVICE_KEY, has_bot: !!BOT_TOKEN, has_session_secret: !!SESSION_SECRET});
     }
 
     // === /auth - проверка Telegram initData, выдача session ===
@@ -441,6 +441,40 @@ export default {
           return json({ok:true, action:"delete_comment", comment_id: cid, post_id: c.post_id});
         }
         return json({ok:false, error:"unknown"}, 400);
+      }catch(e){ return json({ok:false, error: String(e)}, 500); }
+    }
+
+    // === v27: /feed - лента через воркер, телефон не трогает supabase.co напрямую (он заблокирован) ===
+    if(url.pathname === "/feed" && request.method === "POST"){
+      try{
+        let auth = request.headers.get("Authorization") || "";
+        let token = auth.startsWith("Bearer ") ? auth.slice(7) : "";
+        let body = await request.json().catch(()=>({}));
+        let isAdmin = false;
+        if(token){
+          try{
+            let v = await p6VerifyToken(token, SESSION_SECRET, ADMIN_ID, SUPABASE_URL, SUPABASE_SERVICE_KEY, BLOCKED_IDS_ENV);
+            if(v && v.ok) isAdmin = !!v.is_admin;
+          }catch(e){}
+        }
+        if(!SUPABASE_URL || !SUPABASE_SERVICE_KEY) return json({ok:false, error:"SUPABASE_URL / SERVICE_ROLE_KEY not set"}, 500);
+        let clientName = String(body.author_name || body.user_name || "").trim().slice(0,50);
+        // Параллельно тянем всё, что нужно ленте
+        let results = await Promise.allSettled([
+          sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "profiles", "select=*&limit=500"),
+          sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "posts", "select=*&order=created_at.desc&limit=200"),
+          sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "comments", "select=id,post_id,author_name&limit=2000"),
+          sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "reactions", "select=id,post_id,user_id,type&limit=5000"),
+          clientName ? sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "profile_saves", "select=post_id&user_name=eq."+encodeURIComponent(clientName)+"&limit=500") : Promise.resolve({ok:true, data:[]}),
+          sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "posts", "select=id&is_approved=eq.false&limit=1000")
+        ]);
+        let profiles = (results[0] && results[0].status==="fulfilled" && results[0].value && results[0].value.ok && Array.isArray(results[0].value.data)) ? results[0].value.data : [];
+        let posts = (results[1] && results[1].status==="fulfilled" && results[1].value && results[1].value.ok && Array.isArray(results[1].value.data)) ? results[1].value.data : [];
+        let comments = (results[2] && results[2].status==="fulfilled" && results[2].value && results[2].value.ok && Array.isArray(results[2].value.data)) ? results[2].value.data : [];
+        let reactions = (results[3] && results[3].status==="fulfilled" && results[3].value && results[3].value.ok && Array.isArray(results[3].value.data)) ? results[3].value.data : [];
+        let saves = (results[4] && results[4].status==="fulfilled" && results[4].value && results[4].value.ok && Array.isArray(results[4].value.data)) ? results[4].value.data : [];
+        let pendArr = (results[5] && results[5].status==="fulfilled" && results[5].value && results[5].value.ok && Array.isArray(results[5].value.data)) ? results[5].value.data : [];
+        return json({ok:true, profiles: profiles, posts: posts, comments: comments, reactions: reactions, saves: saves, pendCount: pendArr.length, is_admin: isAdmin});
       }catch(e){ return json({ok:false, error: String(e)}, 500); }
     }
     // === P8-B2: /create_post - создание постов только через воркер ===
