@@ -152,7 +152,7 @@ export default {
 
     // === /health - проверка переменных ===
     if((url.pathname === "/" || url.pathname === "/health") && request.method === "GET"){
-      return json({ok:true, version:"v31 BACKUP FIX PROFILES + AUDIT LOG + ANTI-SPAM + FEED VIA WORKER + P8-C FIX2 + CORS* + 30DAYS", auth:"ready", has_admin: !!ADMIN_ID, has_supabase: !!(SUPABASE_URL && SUPABASE_SERVICE_KEY), has_supabase_url: !!SUPABASE_URL, has_service_key: !!SUPABASE_SERVICE_KEY, has_bot: !!BOT_TOKEN, has_session_secret: !!SESSION_SECRET});
+      return json({ok:true, version:"v32 AUTO BACKUP + BACKUP FIX + AUDIT LOG + ANTI-SPAM + FEED VIA WORKER + P8-C FIX2 + CORS* + 30DAYS", auth:"ready", has_admin: !!ADMIN_ID, has_supabase: !!(SUPABASE_URL && SUPABASE_SERVICE_KEY), has_supabase_url: !!SUPABASE_URL, has_service_key: !!SUPABASE_SERVICE_KEY, has_bot: !!BOT_TOKEN, has_session_secret: !!SESSION_SECRET});
     }
 
     // === /auth - проверка Telegram initData, выдача session ===
@@ -839,5 +839,32 @@ export default {
       }
       return new Response("ok", {status:200});
     }catch(e){ return new Response("ok", {status:200}); }
+  },
+  async scheduled(event, env, ctx){
+    try{
+      const SUPABASE_URL = env.SUPABASE_URL || env.SUPABASE_PROJECT_URL || "";
+      const SUPABASE_SERVICE_KEY = env.SUPABASE_SERVICE_ROLE_KEY || env.SUPABASE_SERVICE_ROLE || env.SERVICE_ROLE_KEY || env.SUPABASE_SERVICE_KEY || "";
+      const ADMIN_ID = String(env.ADMIN_TELEGRAM_ID || "");
+      if(!SUPABASE_URL || !SUPABASE_SERVICE_KEY) return;
+      async function _get(table, limit){ try{ let r = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", table, "select=*&limit="+limit); if(r && r.ok && Array.isArray(r.data)) return r.data; }catch(e){} return []; }
+      let profiles = await _get("profiles", 1000);
+      let posts = await _get("posts", 1000);
+      let comments = await _get("comments", 1000);
+      let reactions = await _get("reactions", 1000);
+      let blocked = await _get("blocked_users", 200);
+      let audit = await _get("audit_log", 200);
+      let counts = {profiles: profiles.length, posts: posts.length, comments: comments.length, reactions: reactions.length, blocked_users: blocked.length, audit_log: audit.length};
+      let data = {profiles, posts, comments, reactions, blocked_users: blocked, audit_log: audit};
+      await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "POST", "backups", "", {admin_tg_id: ADMIN_ID, kind: "auto", counts, data});
+      try{ await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "POST", "audit_log", "", {actor_name:"system", actor_telegram_id: ADMIN_ID, action:"backup", target_type:"backup", target_id:"", target_name:"", details:{kind:"auto", counts, via:"cron"}}); }catch(e){}
+      // Чистим старые бэкапы: оставляем последние 30, старые удаляем чтобы база не росла
+      try{
+        let list = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "backups", "select=id&order=created_at.desc&limit=100");
+        if(list && list.ok && Array.isArray(list.data) && list.data.length > 30){
+          let old = list.data.slice(30);
+          for(let b of old){ try{ await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "DELETE", "backups", "id=eq."+encodeURIComponent(String(b.id))); }catch(e){} }
+        }
+      }catch(e){}
+    }catch(e){}
   }
 };
