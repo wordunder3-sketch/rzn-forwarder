@@ -11,6 +11,8 @@
 
 // FIX_SECURITY: rate-limit для /auth, best-effort (per isolate)
 let _rlMap = new Map();
+let _spamCommentMap = new Map();
+let _spamReactMap = new Map();
 function rznRateLimit(ip, limit, windowMs){
   let now = Date.now();
   let rec = _rlMap.get(ip);
@@ -150,7 +152,7 @@ export default {
 
     // === /health - проверка переменных ===
     if((url.pathname === "/" || url.pathname === "/health") && request.method === "GET"){
-      return json({ok:true, version:"v27 FEED VIA WORKER + P8-C FIX2 + CORS* + 30DAYS + LEGACY+API", auth:"ready", has_admin: !!ADMIN_ID, has_supabase: !!(SUPABASE_URL && SUPABASE_SERVICE_KEY), has_supabase_url: !!SUPABASE_URL, has_service_key: !!SUPABASE_SERVICE_KEY, has_bot: !!BOT_TOKEN, has_session_secret: !!SESSION_SECRET});
+      return json({ok:true, version:"v28 ANTI-SPAM COMMENTS+LIKES + FEED VIA WORKER + P8-C FIX2 + CORS* + 30DAYS", auth:"ready", has_admin: !!ADMIN_ID, has_supabase: !!(SUPABASE_URL && SUPABASE_SERVICE_KEY), has_supabase_url: !!SUPABASE_URL, has_service_key: !!SUPABASE_SERVICE_KEY, has_bot: !!BOT_TOKEN, has_session_secret: !!SESSION_SECRET});
     }
 
     // === /auth - проверка Telegram initData, выдача session ===
@@ -365,6 +367,8 @@ export default {
           let postId = String(body.post_id||body.pid||"").trim();
           let type = String(body.type||"").trim().slice(0,10);
           if(!postId || !type) return json({ok:false, error:"no post_id/type"}, 400);
+          // ANTI-SPAM v28: лайк - не чаще 1 раза в 2 сек, админ без лимита
+          if(!v.is_admin){ try{ let _nowR = Date.now(); let _lastR = _spamReactMap.get(String(v.telegram_id)) || 0; if(_nowR - _lastR < 2000){ return json({ok:false, error:"too fast - подожди 2 сек", retry_after: Math.ceil((2000 - (_nowR - _lastR))/1000)}, 429); } _spamReactMap.set(String(v.telegram_id), _nowR); }catch(e){} }
           // Проверить, есть ли уже такой лайк
           let ex = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "reactions", "post_id=eq."+encodeURIComponent(postId)+"&user_id=eq."+encodeURIComponent(userName)+"&type=eq."+encodeURIComponent(type)+"&select=id&limit=1");
           if(ex && ex.ok && Array.isArray(ex.data) && ex.data.length){
@@ -393,6 +397,8 @@ export default {
           if(!postId) return json({ok:false, error:"no post_id"}, 400);
           if(!text) return json({ok:false, error:"empty text"}, 400);
           if(text.includes("<script") || text.includes("javascript:")) return json({ok:false, error:"bad text"}, 400);
+          // ANTI-SPAM v28: коммент - не чаще 1 раза в 10 сек, не больше 100 в сутки, нет дублей за 5 мин, админ без лимита
+          if(!v.is_admin){ try{ let _nowC = Date.now(); let _lastC = _spamCommentMap.get(String(v.telegram_id)) || 0; if(_nowC - _lastC < 10000){ return json({ok:false, error:"too fast - подожди 10 сек", retry_after: Math.ceil((10000 - (_nowC - _lastC))/1000)}, 429); } let _hist = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "comments", "author_name=eq."+encodeURIComponent(userName)+"&select=created_at,text,post_id&order=created_at.desc&limit=5"); if(_hist && _hist.ok && Array.isArray(_hist.data) && _hist.data.length){ let _lastRow = _hist.data[0]; if(_lastRow && _lastRow.created_at){ let _lastTs = new Date(_lastRow.created_at).getTime(); if(!isNaN(_lastTs) && _nowC - _lastTs < 10000){ return json({ok:false, error:"too fast - подожди 10 сек", retry_after: Math.ceil((10000 - (_nowC - _lastTs))/1000)}, 429); } } for(let _r of _hist.data){ if(_r && _r.text === text && String(_r.post_id) === String(postId) && _r.created_at){ let _ts = new Date(_r.created_at).getTime(); if(!isNaN(_ts) && _nowC - _ts < 300000){ return json({ok:false, error:"duplicate - такой коммент уже есть"}, 429); } } } } let _today = new Date(); _today.setHours(0,0,0,0); let _cnt = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "comments", "author_name=eq."+encodeURIComponent(userName)+"&created_at=gte."+encodeURIComponent(_today.toISOString())+"&select=id&limit=1000"); if(_cnt && _cnt.ok && Array.isArray(_cnt.data) && _cnt.data.length >= 100){ return json({ok:false, error:"limit - 100 комментов в сутки, лимит на сегодня исчерпан"}, 429); } _spamCommentMap.set(String(v.telegram_id), _nowC); }catch(e){ if(e && e.status) return e; } }
           let payload = {post_id: postId, author_name: userName, text: text, is_approved: true};
           if(body.parent_id) payload.parent_id = String(body.parent_id);
           let ins = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "POST", "comments", "", payload);
