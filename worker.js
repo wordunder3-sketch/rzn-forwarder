@@ -152,7 +152,7 @@ export default {
 
     // === /health - проверка переменных ===
     if((url.pathname === "/" || url.pathname === "/health") && request.method === "GET"){
-      return json({ok:true, version:"v30 BACKUP + AUDIT LOG + ANTI-SPAM + FEED VIA WORKER + P8-C FIX2 + CORS* + 30DAYS", auth:"ready", has_admin: !!ADMIN_ID, has_supabase: !!(SUPABASE_URL && SUPABASE_SERVICE_KEY), has_supabase_url: !!SUPABASE_URL, has_service_key: !!SUPABASE_SERVICE_KEY, has_bot: !!BOT_TOKEN, has_session_secret: !!SESSION_SECRET});
+      return json({ok:true, version:"v31 BACKUP FIX PROFILES + AUDIT LOG + ANTI-SPAM + FEED VIA WORKER + P8-C FIX2 + CORS* + 30DAYS", auth:"ready", has_admin: !!ADMIN_ID, has_supabase: !!(SUPABASE_URL && SUPABASE_SERVICE_KEY), has_supabase_url: !!SUPABASE_URL, has_service_key: !!SUPABASE_SERVICE_KEY, has_bot: !!BOT_TOKEN, has_session_secret: !!SESSION_SECRET});
     }
 
     // === /auth - проверка Telegram initData, выдача session ===
@@ -220,12 +220,12 @@ export default {
         let body = await request.json().catch(()=>({}));
         let kind = String(body.kind||"manual").slice(0,20);
         async function _get(table, sel, limit){ try{ let r = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", table, "select="+encodeURIComponent(sel)+"&limit="+limit); if(r && r.ok && Array.isArray(r.data)) return r.data; }catch(e){} return []; }
-        let profiles = await _get("profiles", "telegram_id,name,xp,bonus_xp,titles,legend_title,is_legend,created_at", 1000);
-        let posts = await _get("posts", "id,author_id,author_name,tag_name,district,description,image_url,is_approved,created_at", 1000);
-        let comments = await _get("comments", "id,post_id,author_name,text,parent_id,created_at", 1000);
-        let reactions = await _get("reactions", "id,post_id,user_id,type,created_at", 1000);
-        let blocked = await _get("blocked_users", "telegram_id,reason,blocked_by,blocked_at", 200);
-        let audit = await _get("audit_log", "created_at,actor_name,actor_telegram_id,action,target_type,target_id,target_name,details", 200);
+        let profiles = await _get("profiles", "*", 1000);
+        let posts = await _get("posts", "*", 1000);
+        let comments = await _get("comments", "*", 1000);
+        let reactions = await _get("reactions", "*", 1000);
+        let blocked = await _get("blocked_users", "*", 200);
+        let audit = await _get("audit_log", "*", 200);
         let counts = {profiles: profiles.length, posts: posts.length, comments: comments.length, reactions: reactions.length, blocked_users: blocked.length, audit_log: audit.length};
         let data = {profiles, posts, comments, reactions, blocked_users: blocked, audit_log: audit};
         let ins = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "POST", "backups", "", {admin_tg_id: v.telegram_id, kind, counts, data});
