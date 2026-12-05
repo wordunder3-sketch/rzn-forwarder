@@ -17,7 +17,7 @@ function rznRateLimit(ip, limit, windowMs){
 }
 
 function json(data, status=200){
-  return new Response(JSON.stringify(data), { status, headers: {"Content-Type":"application/json", "Access-Control-Allow-Origin":"https://rzn-walls.pages.dev", "Access-Control-Allow-Methods":"POST, GET, OPTIONS", "Access-Control-Allow-Headers":"Content-Type, Authorization"} });
+  return new Response(JSON.stringify(data), { status, headers: {"Content-Type":"application/json", "Access-Control-Allow-Origin":"*", "Access-Control-Allow-Methods":"POST, GET, OPTIONS", "Access-Control-Allow-Headers":"Content-Type, Authorization"} });
 }
 async function hmacSha256(key, message){
   let k = await crypto.subtle.importKey("raw", key, {name:"HMAC", hash:"SHA-256"}, false, ["sign"]);
@@ -110,7 +110,7 @@ export default {
     const ADMIN_ID = String(env.ADMIN_TELEGRAM_ID || "");
     const WEBHOOK_SECRET = env.TELEGRAM_WEBHOOK_SECRET || "";
 
-    if(request.method === "OPTIONS") return new Response(null, {status:204, headers:{"Access-Control-Allow-Origin":"https://rzn-walls.pages.dev", "Access-Control-Allow-Methods":"POST, GET, OPTIONS", "Access-Control-Allow-Headers":"Content-Type, Authorization", "Access-Control-Max-Age":"86400"}});
+    if(request.method === "OPTIONS") return new Response(null, {status:204, headers:{"Access-Control-Allow-Origin":"*", "Access-Control-Allow-Methods":"POST, GET, OPTIONS", "Access-Control-Allow-Headers":"Content-Type, Authorization", "Access-Control-Max-Age":"86400"}});
     const url = new URL(request.url);
 
     if((url.pathname === "/auth" || url.pathname === "/send" || url.pathname.startsWith("/api/")) && !SESSION_SECRET){ return json({ok:false, error:"SESSION_SECRET not set"}, 500); }
