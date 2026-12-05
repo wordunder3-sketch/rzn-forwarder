@@ -1,8 +1,6 @@
 // RZN FULL Worker v17 - 30 дней сессия + мгновенный кик + RLS + лимит 30 постов
 // Cloudflare Workers -> rzn-forwarder -> worker.js - заменить ВЕСЬ файл на этот
-// Переменные в Cloudflare Dashboard -> Workers -> rzn-forwarder -> Settings -> Variables:
-//  BOT_TOKEN, SESSION_SECRET, ADMIN_TELEGRAM_ID, SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY
-//  TELEGRAM_WEBHOOK_SECRET - опционально, если задан - вебхук проверяется
+// Переменные: BOT_TOKEN, SESSION_SECRET, ADMIN_TELEGRAM_ID, SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY
 
 const FORUM_CHAT_ID = "-1003905818473";
 const SESSION_DAYS = 30;
@@ -118,7 +116,7 @@ export default {
     if((url.pathname === "/auth" || url.pathname === "/send" || url.pathname.startsWith("/api/")) && !SESSION_SECRET){ return json({ok:false, error:"SESSION_SECRET not set"}, 500); }
 
     if((url.pathname === "/" || url.pathname === "/health") && request.method === "GET"){
-      return json({ok:true, version:"v17 30DAYS + KICK + RLS + LIMIT30", session_days: SESSION_DAYS, auth:"ready"});
+      return json({ok:true, version:"v17 30DAYS + KICK + RLS + LIMIT30", session_days: SESSION_DAYS, auth:"ready", has_supabase: !!env.SUPABASE_URL, has_service_key: !!env.SUPABASE_SERVICE_ROLE_KEY, has_bot: !!BOT_TOKEN, has_session_secret: !!SESSION_SECRET, has_admin: !!ADMIN_ID});
     }
 
     if(url.pathname === "/auth" && request.method === "POST"){
