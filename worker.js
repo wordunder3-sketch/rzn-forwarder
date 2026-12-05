@@ -144,7 +144,7 @@ export default {
       // generic /api/admin/* fallback: /api/admin/X -> /X if X is known legacy
       if(!_map[_ap] && _ap.startsWith("/api/")){
         let _tail = _ap.slice(5);
-        if(["/block","/unblock","/revoke","/list_blocked","/check","/comment","/delete_comment","/react","/create_post","/save_profile","/toggle_save","/admin_action","/feed"].includes(_tail)) url.pathname = _tail;
+        if(["/block","/unblock","/revoke","/list_blocked","/check","/comment","/delete_comment","/react","/create_post","/save_profile","/toggle_save","/admin_action","/admin_audit","/feed"].includes(_tail)) url.pathname = _tail;
       }
     }catch(e){}
     // FIX_SECURITY: без SESSION_SECRET - fail closed
@@ -152,7 +152,7 @@ export default {
 
     // === /health - проверка переменных ===
     if((url.pathname === "/" || url.pathname === "/health") && request.method === "GET"){
-      return json({ok:true, version:"v28 ANTI-SPAM COMMENTS+LIKES + FEED VIA WORKER + P8-C FIX2 + CORS* + 30DAYS", auth:"ready", has_admin: !!ADMIN_ID, has_supabase: !!(SUPABASE_URL && SUPABASE_SERVICE_KEY), has_supabase_url: !!SUPABASE_URL, has_service_key: !!SUPABASE_SERVICE_KEY, has_bot: !!BOT_TOKEN, has_session_secret: !!SESSION_SECRET});
+      return json({ok:true, version:"v29 AUDIT LOG + ANTI-SPAM + FEED VIA WORKER + P8-C FIX2 + CORS* + 30DAYS", auth:"ready", has_admin: !!ADMIN_ID, has_supabase: !!(SUPABASE_URL && SUPABASE_SERVICE_KEY), has_supabase_url: !!SUPABASE_URL, has_service_key: !!SUPABASE_SERVICE_KEY, has_bot: !!BOT_TOKEN, has_session_secret: !!SESSION_SECRET});
     }
 
     // === /auth - проверка Telegram initData, выдача session ===
@@ -188,6 +188,20 @@ export default {
       }catch(e){ return json({ok:false, error: String(e)}, 500); }
     }
 
+    // === v29: /admin_audit - журнал админа, только админ, последние 100 ===
+    if((url.pathname === "/admin_audit") && (request.method === "GET" || request.method === "POST")){
+      try{
+        let auth = request.headers.get("Authorization") || "";
+        let token = auth.startsWith("Bearer ") ? auth.slice(7) : "";
+        let v = await p6VerifyToken(token, SESSION_SECRET, ADMIN_ID, SUPABASE_URL, SUPABASE_SERVICE_KEY, BLOCKED_IDS_ENV);
+        if(!v.ok) return json({ok:false, error: v.error||"invalid", blocked: !!v.blocked, revoked: !!v.revoked}, 401);
+        if(!v.is_admin) return json({ok:false, error:"not admin"}, 403);
+        if(!SUPABASE_URL || !SUPABASE_SERVICE_KEY) return json({ok:false, error:"SUPABASE_URL / SERVICE_ROLE_KEY not set"}, 500);
+        let res = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "audit_log", "select=id,created_at,actor_name,actor_telegram_id,action,target_type,target_id,target_name,details&order=created_at.desc&limit=100");
+        if(!res || !res.ok) return json({ok:false, error:"audit read failed: "+JSON.stringify(res && (res.data||res.error) || "")}, 500);
+        return json({ok:true, logs: res.data||[]});
+      }catch(e){ return json({ok:false, error: String(e)}, 500); }
+    }
     // === P6: /block, /unblock, /revoke, /list_blocked - только админ ===
     if((url.pathname === "/block" || url.pathname === "/unblock" || url.pathname === "/revoke" || url.pathname === "/list_blocked") && request.method === "POST"){
       try{
@@ -221,17 +235,20 @@ export default {
           if(!r2 || !r2.ok){
             return json({ok:false, error:"Supabase revoked_sessions insert failed: " + JSON.stringify(r2 && (r2.data||r2.error||r2.status) || "no response") + ". Блок записан, но отзыв сессий не записан. Запусти FIX_SECURITY_P6.sql."}, 500);
           }
+          try{ await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "POST", "audit_log", "", {actor_name:"admin", actor_telegram_id: v.telegram_id, action:"block", target_type:"user", target_id: targetId, target_name:"", details:{reason:reason, via:"worker"}}); }catch(e){}
           return json({ok:true, telegram_id: targetId, blocked:true});
         }
         if(url.pathname === "/unblock"){
           let ru = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "DELETE", "blocked_users", "telegram_id=eq." + encodeURIComponent(targetId));
           if(!ru || !ru.ok) return json({ok:false, error:"Supabase unblock failed: " + JSON.stringify(ru && (ru.data||ru.error||ru.status) || "no response")}, 500);
+          try{ await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "POST", "audit_log", "", {actor_name:"admin", actor_telegram_id: v.telegram_id, action:"unblock", target_type:"user", target_id: targetId, target_name:"", details:{via:"worker"}}); }catch(e){}
           return json({ok:true, telegram_id: targetId, blocked:false});
         }
         if(url.pathname === "/revoke"){
           let reason = String(body.reason || "revoked by admin");
           let rr = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "POST", "revoked_sessions", "on_conflict=telegram_id", {telegram_id: targetId, reason: reason});
           if(!rr || !rr.ok) return json({ok:false, error:"Supabase revoked_sessions insert failed: " + JSON.stringify(rr && (rr.data||rr.error||rr.status) || "no response")}, 500);
+          try{ await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "POST", "audit_log", "", {actor_name:"admin", actor_telegram_id: v.telegram_id, action:"revoke_session", target_type:"user", target_id: targetId, target_name:"", details:{reason:reason, via:"worker"}}); }catch(e){}
           return json({ok:true, telegram_id: targetId, revoked:true});
         }
         return json({ok:false, error:"unknown"}, 400);
