@@ -203,7 +203,7 @@ export default {
 
     // === /health - проверка переменных ===
     if((url.pathname === "/" || url.pathname === "/health") && request.method === "GET"){
-      return json({ok:true, version:"v36 DUP RENAME FIX + AUTO BACKUP + AUDIT LOG + ANTI-SPAM + FEED VIA WORKER + P8-C FIX2 + CORS* + 30DAYS", auth:"ready", has_admin: !!ADMIN_ID, has_supabase: !!(SUPABASE_URL && SUPABASE_SERVICE_KEY), has_supabase_url: !!SUPABASE_URL, has_service_key: !!SUPABASE_SERVICE_KEY, has_bot: !!BOT_TOKEN, has_session_secret: !!SESSION_SECRET});
+      return json({ok:true, version:"v37 DUP NOTIF FIX + AUTO BACKUP + AUDIT LOG + ANTI-SPAM + FEED VIA WORKER + P8-C FIX2 + CORS* + 30DAYS", auth:"ready", has_admin: !!ADMIN_ID, has_supabase: !!(SUPABASE_URL && SUPABASE_SERVICE_KEY), has_supabase_url: !!SUPABASE_URL, has_service_key: !!SUPABASE_SERVICE_KEY, has_bot: !!BOT_TOKEN, has_session_secret: !!SESSION_SECRET});
     }
 
     // === /auth - проверка Telegram initData, выдача session ===
@@ -729,6 +729,9 @@ export default {
             await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "reactions", "user_id=eq."+encodeURIComponent(oldName), {user_id: newName});
             await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "comments", "author_name=eq."+encodeURIComponent(oldName), {author_name: newName});
             await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "profile_saves", "user_name=eq."+encodeURIComponent(oldName), {user_name: newName});
+            // v37: уведомления тоже переезжают со старого имени на новое, иначе уведомления Aman висят на Amannov
+            await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "notifications", "recipient_name=eq."+encodeURIComponent(oldName), {recipient_name: newName});
+            await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "notifications", "actor_name=eq."+encodeURIComponent(oldName), {actor_name: newName});
           }catch(e){}
           return json({ok:true, action:"save_profile", profile: savedProfile, renamed: true, old_name: oldName, new_name: newName, dup_rename: true});
         }
