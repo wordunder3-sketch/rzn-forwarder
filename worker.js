@@ -152,7 +152,7 @@ export default {
 
     // === /health - проверка переменных ===
     if((url.pathname === "/" || url.pathname === "/health") && request.method === "GET"){
-      return json({ok:true, version:"v32 AUTO BACKUP + BACKUP FIX + AUDIT LOG + ANTI-SPAM + FEED VIA WORKER + P8-C FIX2 + CORS* + 30DAYS", auth:"ready", has_admin: !!ADMIN_ID, has_supabase: !!(SUPABASE_URL && SUPABASE_SERVICE_KEY), has_supabase_url: !!SUPABASE_URL, has_service_key: !!SUPABASE_SERVICE_KEY, has_bot: !!BOT_TOKEN, has_session_secret: !!SESSION_SECRET});
+      return json({ok:true, version:"v33 IMAGE CHECK + AUTO BACKUP + AUDIT LOG + ANTI-SPAM + FEED VIA WORKER + P8-C FIX2 + CORS* + 30DAYS", auth:"ready", has_admin: !!ADMIN_ID, has_supabase: !!(SUPABASE_URL && SUPABASE_SERVICE_KEY), has_supabase_url: !!SUPABASE_URL, has_service_key: !!SUPABASE_SERVICE_KEY, has_bot: !!BOT_TOKEN, has_session_secret: !!SESSION_SECRET});
     }
 
     // === /auth - проверка Telegram initData, выдача session ===
@@ -558,15 +558,15 @@ export default {
         let spot = String(body.spot_type||"").trim().slice(0,30);
         let isOwn = !!body.is_own;
         if(!tag) return json({ok:false, error:"no tag"}, 400);
-        if(!img || !img.startsWith("https://")) return json({ok:false, error:"bad image_url"}, 400);
-        if(img.includes("<script") || img.includes("javascript:")) return json({ok:false, error:"bad image_url"}, 400);
+        if(!rznIsValidImageUrl(img)) return json({ok:false, error:"bad image_url - нужна прямая ссылка https:// на картинку .jpg/.png/.webp/.gif"}, 400);
+        try{ let _chk = await rznCheckImageContentType(img); if(!_chk.ok) return json({ok:false, error:"bad image_url - по ссылке не картинка"}, 400); }catch(e){}
         // Анти-спам: 5 постов за 24 часа, админу без лимита
         if(!v.is_admin){
           try{
             let since = new Date(Date.now()-24*3600*1000).toISOString();
             let cnt = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "posts", "author_id=eq."+encodeURIComponent(String(v.telegram_id))+"&created_at=gte."+encodeURIComponent(since)+"&select=id");
             let n = (cnt && cnt.ok && Array.isArray(cnt.data)) ? cnt.data.length : 0;
-            if(n>=5) return json({ok:false, error:"limit: 5 постов за 24 часа"}, 429);
+            if(n>=30) return json({ok:false, error:"limit: 30 постов за 24 часа"}, 429);
           }catch(e){}
         }
         let approved = !!v.is_admin;
@@ -633,7 +633,11 @@ export default {
         let tg = String(body.telegram||body.tg||"").trim().slice(0,200);
         let vk = String(body.vk||"").trim().slice(0,200);
         let role = String(body.role||"writer").trim().slice(0,20);
-        let cover = (body.cover_url===null || body.cover_url===undefined) ? null : String(body.cover_url||"").trim().slice(0,500);
+        let cover = (body.cover_url===null || body.cover_url===undefined) ? null : String(body.cover_url||"").trim().slice(0,2000);
+        if(cover){
+          if(!rznIsValidImageUrl(cover)) return json({ok:false, error:"bad cover_url - нужна прямая ссылка https:// на картинку .jpg/.png/.webp/.gif"}, 400);
+          try{ let _chkC = await rznCheckImageContentType(cover); if(!_chkC.ok) return json({ok:false, error:"bad cover_url - по ссылке не картинка"}, 400); }catch(e){}
+        }
         // Найти свой профиль по telegram_id
         let own = null;
         try{
