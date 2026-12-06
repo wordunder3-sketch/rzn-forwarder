@@ -22,7 +22,7 @@ function rznRateLimit(ip, limit, windowMs){
   return true;
 }
 
-// v46 ACCOUNT SWITCH FIX: защита /feed и /create_post от спама по IP
+// v47 PROFILE BY ID: защита /feed и /create_post от спама по IP
 let _rlFeedMap = new Map();
 let _rlCreateMap = new Map();
 function rznGetIP(req){
@@ -132,7 +132,7 @@ async function p6VerifyToken(token, sessionSecret, adminId, sbUrl, sbKey, envBlo
 }
 
 
-// v46 ACCOUNT SWITCH FIX: проверка что токен принадлежит именно тому Telegram ID, который сейчас в initData
+// v47 PROFILE BY ID: проверка что токен принадлежит именно тому Telegram ID, который сейчас в initData
 function rznExtractTgIdFromInitData(initData){
   try{
     if(!initData) return "";
@@ -173,7 +173,7 @@ function rznIsValidImageUrl(u){
   }catch(e){ return false; }
 }
 
-// v46 ACCOUNT SWITCH FIX: чистка био и описаний от скриптов/тегов. Только текст, без HTML.
+// v47 PROFILE BY ID: чистка био и описаний от скриптов/тегов. Только текст, без HTML.
 function rznSanitizeText(v, maxLen){
   try{
     let s = String(v||"");
@@ -255,7 +255,7 @@ export default {
 
     // === /health - проверка переменных ===
     if((url.pathname === "/" || url.pathname === "/health") && request.method === "GET"){
-      return json({ok:true, version:"v46 ACCOUNT SWITCH FIX + AUTO BACKUP + AUDIT LOG + ANTI-SPAM + FEED VIA WORKER + P8-C FIX2 + CORS* + 30DAYS", auth:"ready", has_admin: !!ADMIN_ID, has_supabase: !!(SUPABASE_URL && SUPABASE_SERVICE_KEY), has_supabase_url: !!SUPABASE_URL, has_service_key: !!SUPABASE_SERVICE_KEY, has_bot: !!BOT_TOKEN, has_session_secret: !!SESSION_SECRET});
+      return json({ok:true, version:"v47 PROFILE BY ID + AUTO BACKUP + AUDIT LOG + ANTI-SPAM + FEED VIA WORKER + P8-C FIX2 + CORS* + 30DAYS", auth:"ready", has_admin: !!ADMIN_ID, has_supabase: !!(SUPABASE_URL && SUPABASE_SERVICE_KEY), has_supabase_url: !!SUPABASE_URL, has_service_key: !!SUPABASE_SERVICE_KEY, has_bot: !!BOT_TOKEN, has_session_secret: !!SESSION_SECRET});
     }
 
     // === /auth - проверка Telegram initData, выдача session ===
@@ -288,6 +288,63 @@ export default {
         let v = await p6VerifyToken(token, SESSION_SECRET, ADMIN_ID, SUPABASE_URL, SUPABASE_SERVICE_KEY, BLOCKED_IDS_ENV);
         if(!v.ok) return json({ok:false, error: v.error||"invalid", blocked: !!v.blocked, revoked: !!v.revoked, expired: !!v.expired, reason: v.reason||"", telegram_id: v.telegram_id||""}, v.blocked ? 403 : 401);
         return json({ok:true, telegram_id: v.telegram_id, is_admin: v.is_admin, isAdmin: v.is_admin, ts: v.ts});
+      }catch(e){ return json({ok:false, error: String(e)}, 500); }
+    }
+
+
+    // === v47: /ensure_profile - профиль ТОЛЬКО по Telegram ID, как колокольчик. Никогда по имени. ===
+    if(url.pathname === "/ensure_profile" && request.method === "POST"){
+      try{
+        let auth = request.headers.get("Authorization") || "";
+        let body = await request.json().catch(()=>({}));
+        let token = auth.startsWith("Bearer ") ? auth.slice(7) : (body.token || body.session_token || "");
+        if(!token) return json({ok:false, error:"no token"}, 401);
+        if(!SESSION_SECRET) return json({ok:false, error:"SESSION_SECRET not set"}, 500);
+        let v = await p6VerifyToken(token, SESSION_SECRET, ADMIN_ID, SUPABASE_URL, SUPABASE_SERVICE_KEY, BLOCKED_IDS_ENV);
+        if(!v.ok) return json({ok:false, error: v.error||"invalid", blocked: !!v.blocked, revoked: !!v.revoked}, 401);
+        if(!SUPABASE_URL || !SUPABASE_SERVICE_KEY) return json({ok:false, error:"SUPABASE_URL / SERVICE_ROLE_KEY not set"}, 500);
+        let tid = String(v.telegram_id);
+        // Ищем ТОЛЬКО по telegram_id
+        let g = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "profiles", "telegram_id=eq."+encodeURIComponent(tid)+"&select=*&limit=1");
+        if(g && g.ok && Array.isArray(g.data) && g.data.length){
+          return json({ok:true, profile: g.data[0], telegram_id: tid, created: false});
+        }
+        // Нет профиля по ID - создаём новый, НЕ привязываем чужой по имени
+        let firstName = String(body.first_name || body.firstName || "").trim().slice(0,50) || "Гость";
+        // Уникальное имя: если имя занято - добавляем # + последние 4 цифры ID, чтобы не слиться с чужим профилем
+        let baseName = firstName;
+        let tryName = baseName;
+        for(let i=0;i<5;i++){
+          let chk = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "profiles", "name=eq."+encodeURIComponent(tryName)+"&select=telegram_id,name&limit=5");
+          let clash = chk && chk.ok && Array.isArray(chk.data) && chk.data.find(function(pr){ return String(pr.telegram_id||"") && String(pr.telegram_id)!==tid; });
+          if(!clash) break;
+          tryName = baseName + " #" + tid.slice(-4) + (i? ("-"+i) : "");
+        }
+        let ins = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "POST", "profiles", "", {name: tryName, telegram_id: tid, role: "writer"});
+        if(ins && ins.ok && Array.isArray(ins.data) && ins.data.length){
+          return json({ok:true, profile: ins.data[0], telegram_id: tid, created: true});
+        }
+        // Если insert не вернул строку (PostgREST без return) - читаем заново
+        let g2 = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "profiles", "telegram_id=eq."+encodeURIComponent(tid)+"&select=*&limit=1");
+        if(g2 && g2.ok && Array.isArray(g2.data) && g2.data.length){
+          return json({ok:true, profile: g2.data[0], telegram_id: tid, created: true});
+        }
+        return json({ok:false, error:"ensure_profile failed"}, 500);
+      }catch(e){ return json({ok:false, error: String(e)}, 500); }
+    }
+
+    // === v47: /my_profile - отдать свой профиль только по токену (по ID), без имени ===
+    if(url.pathname === "/my_profile" && (request.method === "GET" || request.method === "POST")){
+      try{
+        let auth = request.headers.get("Authorization") || "";
+        let body = await request.json().catch(()=>({}));
+        let token = auth.startsWith("Bearer ") ? auth.slice(7) : (body.token || body.session_token || "");
+        if(!token) return json({ok:false, error:"no token"}, 401);
+        let v = await p6VerifyToken(token, SESSION_SECRET, ADMIN_ID, SUPABASE_URL, SUPABASE_SERVICE_KEY, BLOCKED_IDS_ENV);
+        if(!v.ok) return json({ok:false, error: v.error||"invalid"}, 401);
+        let g = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "profiles", "telegram_id=eq."+encodeURIComponent(String(v.telegram_id))+"&select=*&limit=1");
+        if(g && g.ok && Array.isArray(g.data) && g.data.length) return json({ok:true, profile: g.data[0], telegram_id: v.telegram_id});
+        return json({ok:false, error:"no profile"}, 404);
       }catch(e){ return json({ok:false, error: String(e)}, 500); }
     }
 
@@ -338,7 +395,7 @@ export default {
       }catch(e){ return json({ok:false, error: String(e)}, 500); }
     }
 
-    // === v46: /restore_backup - вернуть удалённое из снимка, только админ, без удаления нового ===
+    // === v47: /restore_backup - вернуть удалённое из снимка, только админ, без удаления нового ===
     if(url.pathname === "/restore_backup" && request.method === "POST"){
       try{
         let auth = request.headers.get("Authorization") || "";
@@ -359,7 +416,7 @@ export default {
         async function _restoreMissing(table, rows){
           if(!Array.isArray(rows) || !rows.length){ restored[table]=0; return; }
           let total=0;
-          // v46: чанки по 20, каждая ошибка чанка не роняет весь запрос - иначе Load failed
+          // v47: чанки по 20, каждая ошибка чанка не роняет весь запрос - иначе Load failed
           for(let i=0;i<rows.length;i+=20){
             let chunk = rows.slice(i,i+50).filter(r=>r && r.id);
             if(!chunk.length) continue;
@@ -373,7 +430,7 @@ export default {
           }
           restored[table]=total;
         }
-        // v46 LIGHT: сначала профили+посты (главное), комменты/лайки - только если их мало, иначе пропускаем чтобы не было Load failed
+        // v47 LIGHT: сначала профили+посты (главное), комменты/лайки - только если их мало, иначе пропускаем чтобы не было Load failed
         await _restoreMissing("profiles", snap.profiles);
         await _restoreMissing("posts", snap.posts);
         if(Array.isArray(snap.comments) && snap.comments.length <= 100) await _restoreMissing("comments", snap.comments); else restored["comments"]="skipped_large";
@@ -385,7 +442,7 @@ export default {
     }
 
 
-    // === v46: /backup_photos - манифест фото, только админ ===
+    // === v47: /backup_photos - манифест фото, только админ ===
     // Полную копию 157 фото в одном запросе воркер не вытянет (таймаут), поэтому сохраняем манифест всех URL + список файлов в Storage.
     // По манифесту всегда можно скачать все фото заново из Storage.
     if(url.pathname === "/backup_photos" && request.method === "POST"){
@@ -682,7 +739,7 @@ export default {
 
     // === v27: /feed - лента через воркер, телефон не трогает supabase.co напрямую (он заблокирован) ===
     if(url.pathname === "/feed" && request.method === "POST"){
-    // v46: лимит /feed 60 запросов в минуту с одного IP
+    // v47: лимит /feed 60 запросов в минуту с одного IP
     { let _ip = rznGetIP(request); if(!rznIPRateLimit(_rlFeedMap, _ip, 60, 60*1000)) return json({error:"too_many_requests", message:"Слишком много запросов, подожди минуту"}, 429); }
       try{
         let auth = request.headers.get("Authorization") || "";
@@ -717,7 +774,7 @@ export default {
     }
     // === P8-B2: /create_post - создание постов только через воркер ===
     if(url.pathname === "/create_post" && request.method === "POST"){
-    // v46: лимит /create_post 10 в минуту с одного IP + дневной лимит 30 уже есть в БД
+    // v47: лимит /create_post 10 в минуту с одного IP + дневной лимит 30 уже есть в БД
     { let _ip2 = rznGetIP(request); if(!rznIPRateLimit(_rlCreateMap, _ip2, 10, 60*1000)) return json({error:"too_many_requests", message:"Слишком часто публикуешь, подожди минуту"}, 429); }
       try{
         let auth = request.headers.get("Authorization") || "";
