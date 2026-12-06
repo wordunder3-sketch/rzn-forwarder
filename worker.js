@@ -141,6 +141,27 @@ function rznIsValidImageUrl(u){
     return false;
   }catch(e){ return false; }
 }
+
+// v40 HTML SANITIZE: чистка био и описаний от скриптов/тегов. Только текст, без HTML.
+function rznSanitizeText(v, maxLen){
+  try{
+    let s = String(v||"");
+    if(!s) return "";
+    // Убираем script/iframe/style целиком с содержимым
+    s = s.replace(/<\s*(script|iframe|style|object|embed|form|link|meta)[^>]*>[\s\S]*?<\s*\/\s*\1\s*>/gi, "");
+    s = s.replace(/<\s*(script|iframe|style|object|embed|form|link|meta)[^>]*\/?>/gi, "");
+    // Убираем все остальные теги
+    s = s.replace(/<[^>]*>/g, "");
+    // Убираем javascript:/data:/vbscript: и on*=
+    s = s.replace(/(javascript|data|vbscript)\s*:/gi, "");
+    s = s.replace(/on\w+\s*=/gi, "");
+    // Убираем остатки угловых скобок и кавычек-ловушек
+    s = s.replace(/[<>]/g, "");
+    s = s.trim().slice(0, maxLen||500);
+    return s;
+  }catch(e){ return String(v||"").slice(0, maxLen||500); }
+}
+
 async function rznCheckImageContentType(u){
   // Для Supabase вообще не делаем HEAD - там свои Content-Type, часто application/octet-stream, а файл при этом нормальный
   try{ let _h = new URL(u).hostname.toLowerCase(); if(_h.endsWith(".supabase.co") || u.includes("/storage/v1/object/")) return {ok:true, skipped:true}; }catch(e){}
@@ -203,7 +224,7 @@ export default {
 
     // === /health - проверка переменных ===
     if((url.pathname === "/" || url.pathname === "/health") && request.method === "GET"){
-      return json({ok:true, version:"v39 RENAME FRIENDLY + AUTO BACKUP + AUDIT LOG + ANTI-SPAM + FEED VIA WORKER + P8-C FIX2 + CORS* + 30DAYS", auth:"ready", has_admin: !!ADMIN_ID, has_supabase: !!(SUPABASE_URL && SUPABASE_SERVICE_KEY), has_supabase_url: !!SUPABASE_URL, has_service_key: !!SUPABASE_SERVICE_KEY, has_bot: !!BOT_TOKEN, has_session_secret: !!SESSION_SECRET});
+      return json({ok:true, version:"v40 HTML SANITIZE + AUTO BACKUP + AUDIT LOG + ANTI-SPAM + FEED VIA WORKER + P8-C FIX2 + CORS* + 30DAYS", auth:"ready", has_admin: !!ADMIN_ID, has_supabase: !!(SUPABASE_URL && SUPABASE_SERVICE_KEY), has_supabase_url: !!SUPABASE_URL, has_service_key: !!SUPABASE_SERVICE_KEY, has_bot: !!BOT_TOKEN, has_session_secret: !!SESSION_SECRET});
     }
 
     // === /auth - проверка Telegram initData, выдача session ===
@@ -679,10 +700,10 @@ export default {
         if(newName==="Гость") return json({ok:false, error:"bad name"}, 400);
         if(newName.includes("<") || newName.includes(">") || newName.includes("javascript:")) return json({ok:false, error:"bad name"}, 400);
         let years = body.years ? parseInt(body.years) : null;
-        let bio = String(body.bio||"").trim().slice(0,500);
-        let inst = String(body.instagram||body.inst||"").trim().slice(0,200);
-        let tg = String(body.telegram||body.tg||"").trim().slice(0,200);
-        let vk = String(body.vk||"").trim().slice(0,200);
+        let bio = rznSanitizeText(body.bio||"", 500);
+        let inst = rznSanitizeText(body.instagram||body.inst||"", 200);
+        let tg = rznSanitizeText(body.telegram||body.tg||"", 200);
+        let vk = rznSanitizeText(body.vk||"", 200);
         let role = String(body.role||"writer").trim().slice(0,20);
         let cover = (body.cover_url===null || body.cover_url===undefined) ? null : String(body.cover_url||"").trim().slice(0,2000);
         if(cover){
@@ -810,11 +831,11 @@ export default {
         if(!_v.ok) return json({ok:false, error: _v.error||"invalid", blocked: !!_v.blocked, revoked: !!_v.revoked}, _v.blocked ? 403 : 401);
         if(!_v.is_admin) return json({ok:false, error:"not admin"}, 403);
         let body = await request.json().catch(()=>({}));
-        let author = body.author || "";
-        let title = body.title || body.tag || "";
-        let crew = body.crew || "";
+        let author = rznSanitizeText(body.author || "", 100);
+        let title = rznSanitizeText(body.title || body.tag || "", 200);
+        let crew = rznSanitizeText(body.crew || "", 100);
         let photo = body.photo || body.imgUrl || body.image_url || "";
-        let comment = body.comment || body.year || "";
+        let comment = rznSanitizeText(body.comment || body.year || "", 1000);
         if(!photo) return json({ok:false, error:"no photo"}, 400);
         let cap = (crew?`👥 ${crew} `:'') + `🎨 ${title} | ${comment}\n👤 ${author}`;
         // helper: sendPhoto с fallback - если Telegram не смог скачать фото по URL, качаем байты в воркере и шлём multipart
