@@ -203,7 +203,7 @@ export default {
 
     // === /health - проверка переменных ===
     if((url.pathname === "/" || url.pathname === "/health") && request.method === "GET"){
-      return json({ok:true, version:"v38 NO LOAD FAILED + AUTO BACKUP + AUDIT LOG + ANTI-SPAM + FEED VIA WORKER + P8-C FIX2 + CORS* + 30DAYS", auth:"ready", has_admin: !!ADMIN_ID, has_supabase: !!(SUPABASE_URL && SUPABASE_SERVICE_KEY), has_supabase_url: !!SUPABASE_URL, has_service_key: !!SUPABASE_SERVICE_KEY, has_bot: !!BOT_TOKEN, has_session_secret: !!SESSION_SECRET});
+      return json({ok:true, version:"v39 RENAME FRIENDLY + AUTO BACKUP + AUDIT LOG + ANTI-SPAM + FEED VIA WORKER + P8-C FIX2 + CORS* + 30DAYS", auth:"ready", has_admin: !!ADMIN_ID, has_supabase: !!(SUPABASE_URL && SUPABASE_SERVICE_KEY), has_supabase_url: !!SUPABASE_URL, has_service_key: !!SUPABASE_SERVICE_KEY, has_bot: !!BOT_TOKEN, has_session_secret: !!SESSION_SECRET});
     }
 
     // === /auth - проверка Telegram initData, выдача session ===
@@ -722,7 +722,11 @@ export default {
         // v36: переименование дубля - PATCH только дубля, telegram_id не трогаем, Aman не трогаем
         if(isDupRename && byOld && byOld.id){
           let upDup = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "profiles", "id=eq."+encodeURIComponent(String(byOld.id)), fields);
-          if(!upDup || !upDup.ok) return json({ok:false, error:"save_profile failed: "+JSON.stringify(upDup && (upDup.data||upDup.error) || "")}, 500);
+          if(!upDup || !upDup.ok){
+            let _eD = JSON.stringify(upDup && (upDup.data||upDup.error) || "");
+            if(_eD.indexOf("rename too soon")!==-1) return json({ok:false, error:"rename_too_soon", message:"Переименоваться можно 1 раз в сутки. Ты уже переименовывался сегодня, попробуй завтра."}, 429);
+            return json({ok:false, error:"save_profile failed: "+_eD}, 500);
+          }
           savedProfile = (upDup.data && Array.isArray(upDup.data) && upDup.data[0]) ? upDup.data[0] : byOld;
           // Посты дубля со старого имени на новое (только те, что у дубля)
           try{
@@ -738,7 +742,11 @@ export default {
         }
         if(own && own.id){
           let up = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "profiles", "id=eq."+encodeURIComponent(String(own.id)), fields);
-          if(!up || !up.ok) return json({ok:false, error:"save_profile failed: "+JSON.stringify(up && (up.data||up.error) || "")}, 500);
+          if(!up || !up.ok){
+            let _e = JSON.stringify(up && (up.data||up.error) || "");
+            if(_e.indexOf("rename too soon")!==-1) return json({ok:false, error:"rename_too_soon", message:"Переименоваться можно 1 раз в сутки. Ты уже переименовывался сегодня, попробуй завтра."}, 429);
+            return json({ok:false, error:"save_profile failed: "+_e}, 500);
+          }
           savedProfile = (up.data && Array.isArray(up.data) && up.data[0]) ? up.data[0] : own;
         } else {
           // Нет своего профиля - сначала подхватить свободный профиль с тем же именем (без telegram_id), а не создавать дубль
