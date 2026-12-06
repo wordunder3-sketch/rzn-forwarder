@@ -203,7 +203,7 @@ export default {
 
     // === /health - проверка переменных ===
     if((url.pathname === "/" || url.pathname === "/health") && request.method === "GET"){
-      return json({ok:true, version:"v37 DUP NOTIF FIX + AUTO BACKUP + AUDIT LOG + ANTI-SPAM + FEED VIA WORKER + P8-C FIX2 + CORS* + 30DAYS", auth:"ready", has_admin: !!ADMIN_ID, has_supabase: !!(SUPABASE_URL && SUPABASE_SERVICE_KEY), has_supabase_url: !!SUPABASE_URL, has_service_key: !!SUPABASE_SERVICE_KEY, has_bot: !!BOT_TOKEN, has_session_secret: !!SESSION_SECRET});
+      return json({ok:true, version:"v38 NO LOAD FAILED + AUTO BACKUP + AUDIT LOG + ANTI-SPAM + FEED VIA WORKER + P8-C FIX2 + CORS* + 30DAYS", auth:"ready", has_admin: !!ADMIN_ID, has_supabase: !!(SUPABASE_URL && SUPABASE_SERVICE_KEY), has_supabase_url: !!SUPABASE_URL, has_service_key: !!SUPABASE_SERVICE_KEY, has_bot: !!BOT_TOKEN, has_session_secret: !!SESSION_SECRET});
     }
 
     // === /auth - проверка Telegram initData, выдача session ===
@@ -686,8 +686,9 @@ export default {
         let role = String(body.role||"writer").trim().slice(0,20);
         let cover = (body.cover_url===null || body.cover_url===undefined) ? null : String(body.cover_url||"").trim().slice(0,2000);
         if(cover){
+          // v38: только формат, без внешнего fetch HEAD - fetch мог висеть и давать Load failed
           if(!rznIsValidImageUrl(cover)) return json({ok:false, error:"bad cover_url - нужна прямая ссылка https:// на картинку .jpg/.png/.webp/.gif"}, 400);
-          try{ let _chkC = await rznCheckImageContentType(cover); if(!_chkC.ok && _chkC && _chkC.status!==0) { /* v36: если сеть не ответила - не блокируем, только если точно не картинка */ if(String(_chkC.error||"").indexOf("not image")!==-1) return json({ok:false, error:"bad cover_url - по ссылке не картинка"}, 400); } }catch(e){}
+        }catch(e){}
         }
         // v36: найти свой профиль по telegram_id + профиль по oldName (может быть дубль без telegram_id)
         let own = null;
