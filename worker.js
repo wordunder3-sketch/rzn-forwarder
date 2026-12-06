@@ -22,7 +22,7 @@ function rznRateLimit(ip, limit, windowMs){
   return true;
 }
 
-// v44 FIX CATCH: защита /feed и /create_post от спама по IP
+// v45 PHOTOS BACKUP: защита /feed и /create_post от спама по IP
 let _rlFeedMap = new Map();
 let _rlCreateMap = new Map();
 function rznGetIP(req){
@@ -160,7 +160,7 @@ function rznIsValidImageUrl(u){
   }catch(e){ return false; }
 }
 
-// v44 FIX CATCH: чистка био и описаний от скриптов/тегов. Только текст, без HTML.
+// v45 PHOTOS BACKUP: чистка био и описаний от скриптов/тегов. Только текст, без HTML.
 function rznSanitizeText(v, maxLen){
   try{
     let s = String(v||"");
@@ -234,7 +234,7 @@ export default {
       // generic /api/admin/* fallback: /api/admin/X -> /X if X is known legacy
       if(!_map[_ap] && _ap.startsWith("/api/")){
         let _tail = _ap.slice(5);
-        if(["/block","/unblock","/revoke","/list_blocked","/check","/comment","/delete_comment","/react","/create_post","/save_profile","/toggle_save","/admin_action","/admin_audit","/backup","/backup_list","/restore_backup","/feed"].includes(_tail)) url.pathname = _tail;
+        if(["/block","/unblock","/revoke","/list_blocked","/check","/comment","/delete_comment","/react","/create_post","/save_profile","/toggle_save","/admin_action","/admin_audit","/backup","/backup_list","/restore_backup","/backup_photos","/feed"].includes(_tail)) url.pathname = _tail;
       }
     }catch(e){}
     // FIX_SECURITY: без SESSION_SECRET - fail closed
@@ -242,7 +242,7 @@ export default {
 
     // === /health - проверка переменных ===
     if((url.pathname === "/" || url.pathname === "/health") && request.method === "GET"){
-      return json({ok:true, version:"v44 FIX CATCH + AUTO BACKUP + AUDIT LOG + ANTI-SPAM + FEED VIA WORKER + P8-C FIX2 + CORS* + 30DAYS", auth:"ready", has_admin: !!ADMIN_ID, has_supabase: !!(SUPABASE_URL && SUPABASE_SERVICE_KEY), has_supabase_url: !!SUPABASE_URL, has_service_key: !!SUPABASE_SERVICE_KEY, has_bot: !!BOT_TOKEN, has_session_secret: !!SESSION_SECRET});
+      return json({ok:true, version:"v45 PHOTOS BACKUP + AUTO BACKUP + AUDIT LOG + ANTI-SPAM + FEED VIA WORKER + P8-C FIX2 + CORS* + 30DAYS", auth:"ready", has_admin: !!ADMIN_ID, has_supabase: !!(SUPABASE_URL && SUPABASE_SERVICE_KEY), has_supabase_url: !!SUPABASE_URL, has_service_key: !!SUPABASE_SERVICE_KEY, has_bot: !!BOT_TOKEN, has_session_secret: !!SESSION_SECRET});
     }
 
     // === /auth - проверка Telegram initData, выдача session ===
@@ -325,7 +325,7 @@ export default {
       }catch(e){ return json({ok:false, error: String(e)}, 500); }
     }
 
-    // === v44: /restore_backup - вернуть удалённое из снимка, только админ, без удаления нового ===
+    // === v45: /restore_backup - вернуть удалённое из снимка, только админ, без удаления нового ===
     if(url.pathname === "/restore_backup" && request.method === "POST"){
       try{
         let auth = request.headers.get("Authorization") || "";
@@ -346,7 +346,7 @@ export default {
         async function _restoreMissing(table, rows){
           if(!Array.isArray(rows) || !rows.length){ restored[table]=0; return; }
           let total=0;
-          // v44: чанки по 20, каждая ошибка чанка не роняет весь запрос - иначе Load failed
+          // v45: чанки по 20, каждая ошибка чанка не роняет весь запрос - иначе Load failed
           for(let i=0;i<rows.length;i+=20){
             let chunk = rows.slice(i,i+50).filter(r=>r && r.id);
             if(!chunk.length) continue;
@@ -360,7 +360,7 @@ export default {
           }
           restored[table]=total;
         }
-        // v44 LIGHT: сначала профили+посты (главное), комменты/лайки - только если их мало, иначе пропускаем чтобы не было Load failed
+        // v45 LIGHT: сначала профили+посты (главное), комменты/лайки - только если их мало, иначе пропускаем чтобы не было Load failed
         await _restoreMissing("profiles", snap.profiles);
         await _restoreMissing("posts", snap.posts);
         if(Array.isArray(snap.comments) && snap.comments.length <= 100) await _restoreMissing("comments", snap.comments); else restored["comments"]="skipped_large";
@@ -368,6 +368,37 @@ export default {
         await _restoreMissing("blocked_users", snap.blocked_users);
         try{ await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "POST", "audit_log", "", {actor_name:"admin", actor_telegram_id: v.telegram_id, action:"restore_backup", target_type:"backup", target_id: backupId, target_name:"", details:{restored, backup_id: backupId, mode:"missing_only"}}); }catch(e){}
         return json({ok:true, action:"restore_backup", backup_id: backupId, restored, note:"Вернулись только удалённые. Новые данные не удалялись."});
+      }catch(e){ return json({ok:false, error: String(e)}, 500); }
+    }
+
+
+    // === v45: /backup_photos - манифест фото, только админ ===
+    // Полную копию 157 фото в одном запросе воркер не вытянет (таймаут), поэтому сохраняем манифест всех URL + список файлов в Storage.
+    // По манифесту всегда можно скачать все фото заново из Storage.
+    if(url.pathname === "/backup_photos" && request.method === "POST"){
+      try{
+        let auth = request.headers.get("Authorization") || "";
+        let token = auth.startsWith("Bearer ") ? auth.slice(7) : "";
+        let v = await p6VerifyToken(token, SESSION_SECRET, ADMIN_ID, SUPABASE_URL, SUPABASE_SERVICE_KEY, BLOCKED_IDS_ENV);
+        if(!v.ok) return json({ok:false, error: v.error||"invalid"}, 401);
+        if(!v.is_admin) return json({ok:false, error:"not admin"}, 403);
+        if(!SUPABASE_URL || !SUPABASE_SERVICE_KEY) return json({ok:false, error:"SUPABASE_URL / SERVICE_ROLE_KEY not set"}, 500);
+        let posts = [];
+        try{ let r = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "posts", "select=id,image_url,tag_name,author_name&limit=1000"); if(r && r.ok && Array.isArray(r.data)) posts = r.data; }catch(e){}
+        let profiles = [];
+        try{ let r2 = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "profiles", "select=id,name,cover_url&limit=1000"); if(r2 && r2.ok && Array.isArray(r2.data)) profiles = r2.data; }catch(e){}
+        let urls = [];
+        posts.forEach(p=>{ if(p.image_url) urls.push({post_id: p.id, tag: p.tag_name||"", url: p.image_url}); });
+        profiles.forEach(p=>{ if(p.cover_url) urls.push({profile_id: p.id, name: p.name||"", url: p.cover_url, is_cover: true}); });
+        // Уникальные URL
+        let seen = new Set(); let uniq = [];
+        urls.forEach(u=>{ if(!seen.has(u.url)){ seen.add(u.url); uniq.push(u); } });
+        let data = {kind:"photos_manifest", urls: uniq, posts_count: posts.length, profiles_count: profiles.length, bucket: "Graffiti", note: "Манифест URL фото. Сами файлы живут в Supabase Storage bucket Graffiti. По этому списку их можно скачать заново."};
+        let counts = {profiles: profiles.length, posts: posts.length, photos: uniq.length};
+        let ins = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "POST", "backups", "", {admin_tg_id: v.telegram_id, kind: "photos_manifest", counts, data});
+        if(!ins || !ins.ok) return json({ok:false, error:"backup_photos insert failed"}, 500);
+        try{ await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "POST", "audit_log", "", {actor_name:"admin", actor_telegram_id: v.telegram_id, action:"backup_photos", target_type:"backup", target_id:"", target_name:"", details:{counts, via:"worker"}}); }catch(e){}
+        return json({ok:true, action:"backup_photos", backup_id: (ins.data && ins.data[0] && ins.data[0].id) || null, counts, note: "Сохранён манифест фото. Сами файлы в Storage bucket Graffiti."});
       }catch(e){ return json({ok:false, error: String(e)}, 500); }
     }
 
@@ -638,7 +669,7 @@ export default {
 
     // === v27: /feed - лента через воркер, телефон не трогает supabase.co напрямую (он заблокирован) ===
     if(url.pathname === "/feed" && request.method === "POST"){
-    // v44: лимит /feed 60 запросов в минуту с одного IP
+    // v45: лимит /feed 60 запросов в минуту с одного IP
     { let _ip = rznGetIP(request); if(!rznIPRateLimit(_rlFeedMap, _ip, 60, 60*1000)) return json({error:"too_many_requests", message:"Слишком много запросов, подожди минуту"}, 429); }
       try{
         let auth = request.headers.get("Authorization") || "";
@@ -673,7 +704,7 @@ export default {
     }
     // === P8-B2: /create_post - создание постов только через воркер ===
     if(url.pathname === "/create_post" && request.method === "POST"){
-    // v44: лимит /create_post 10 в минуту с одного IP + дневной лимит 30 уже есть в БД
+    // v45: лимит /create_post 10 в минуту с одного IP + дневной лимит 30 уже есть в БД
     { let _ip2 = rznGetIP(request); if(!rznIPRateLimit(_rlCreateMap, _ip2, 10, 60*1000)) return json({error:"too_many_requests", message:"Слишком часто публикуешь, подожди минуту"}, 429); }
       try{
         let auth = request.headers.get("Authorization") || "";
