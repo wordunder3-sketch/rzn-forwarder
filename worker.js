@@ -21,6 +21,24 @@ function rznRateLimit(ip, limit, windowMs){
   if(rec.count > limit) return false;
   return true;
 }
+
+// v41 IP RATE LIMIT: защита /feed и /create_post от спама по IP
+let _rlFeedMap = new Map();
+let _rlCreateMap = new Map();
+function rznGetIP(req){
+  try{
+    return req.headers.get("CF-Connecting-IP") || (req.headers.get("X-Forwarded-For")||"").split(",")[0].trim() || req.headers.get("X-Real-IP") || "unknown";
+  }catch(e){ return "unknown"; }
+}
+function rznIPRateLimit(map, ip, limit, windowMs){
+  let now = Date.now();
+  let rec = map.get(ip);
+  if(!rec || now - rec.start > windowMs){ map.set(ip, {start: now, count: 1}); return true; }
+  rec.count++;
+  if(rec.count > limit) return false;
+  return true;
+}
+
 const FORUM_CHAT_ID = "-1003905818473";
 
 function json(data, status=200){
@@ -142,7 +160,7 @@ function rznIsValidImageUrl(u){
   }catch(e){ return false; }
 }
 
-// v40 HTML SANITIZE: чистка био и описаний от скриптов/тегов. Только текст, без HTML.
+// v41 IP RATE LIMIT: чистка био и описаний от скриптов/тегов. Только текст, без HTML.
 function rznSanitizeText(v, maxLen){
   try{
     let s = String(v||"");
@@ -224,7 +242,7 @@ export default {
 
     // === /health - проверка переменных ===
     if((url.pathname === "/" || url.pathname === "/health") && request.method === "GET"){
-      return json({ok:true, version:"v40 HTML SANITIZE + AUTO BACKUP + AUDIT LOG + ANTI-SPAM + FEED VIA WORKER + P8-C FIX2 + CORS* + 30DAYS", auth:"ready", has_admin: !!ADMIN_ID, has_supabase: !!(SUPABASE_URL && SUPABASE_SERVICE_KEY), has_supabase_url: !!SUPABASE_URL, has_service_key: !!SUPABASE_SERVICE_KEY, has_bot: !!BOT_TOKEN, has_session_secret: !!SESSION_SECRET});
+      return json({ok:true, version:"v41 IP RATE LIMIT + AUTO BACKUP + AUDIT LOG + ANTI-SPAM + FEED VIA WORKER + P8-C FIX2 + CORS* + 30DAYS", auth:"ready", has_admin: !!ADMIN_ID, has_supabase: !!(SUPABASE_URL && SUPABASE_SERVICE_KEY), has_supabase_url: !!SUPABASE_URL, has_service_key: !!SUPABASE_SERVICE_KEY, has_bot: !!BOT_TOKEN, has_session_secret: !!SESSION_SECRET});
     }
 
     // === /auth - проверка Telegram initData, выдача session ===
@@ -573,6 +591,8 @@ export default {
 
     // === v27: /feed - лента через воркер, телефон не трогает supabase.co напрямую (он заблокирован) ===
     if(url.pathname === "/feed" && request.method === "POST"){
+    // v41: лимит /feed 60 запросов в минуту с одного IP
+    { let _ip = rznGetIP(request); if(!rznIPRateLimit(_rlFeedMap, _ip, 60, 60*1000)) return json({error:"too_many_requests", message:"Слишком много запросов, подожди минуту"}, 429); }
       try{
         let auth = request.headers.get("Authorization") || "";
         let token = auth.startsWith("Bearer ") ? auth.slice(7) : "";
@@ -606,6 +626,8 @@ export default {
     }
     // === P8-B2: /create_post - создание постов только через воркер ===
     if(url.pathname === "/create_post" && request.method === "POST"){
+    // v41: лимит /create_post 10 в минуту с одного IP + дневной лимит 30 уже есть в БД
+    { let _ip2 = rznGetIP(request); if(!rznIPRateLimit(_rlCreateMap, _ip2, 10, 60*1000)) return json({error:"too_many_requests", message:"Слишком часто публикуешь, подожди минуту"}, 429); }
       try{
         let auth = request.headers.get("Authorization") || "";
         let token = auth.startsWith("Bearer ") ? auth.slice(7) : "";
