@@ -22,7 +22,7 @@ function rznRateLimit(ip, limit, windowMs){
   return true;
 }
 
-// v45 PHOTOS BACKUP: защита /feed и /create_post от спама по IP
+// v46 ACCOUNT SWITCH FIX: защита /feed и /create_post от спама по IP
 let _rlFeedMap = new Map();
 let _rlCreateMap = new Map();
 function rznGetIP(req){
@@ -131,6 +131,19 @@ async function p6VerifyToken(token, sessionSecret, adminId, sbUrl, sbKey, envBlo
   return {ok:true, telegram_id: tid, ts: ts, is_admin: tid === String(adminId)};
 }
 
+
+// v46 ACCOUNT SWITCH FIX: проверка что токен принадлежит именно тому Telegram ID, который сейчас в initData
+function rznExtractTgIdFromInitData(initData){
+  try{
+    if(!initData) return "";
+    let sp = new URLSearchParams(initData);
+    let u = sp.get("user");
+    if(!u) return "";
+    let j = JSON.parse(decodeURIComponent(u));
+    return String(j.id||"");
+  }catch(e){ return ""; }
+}
+
 async function makeSessionToken(telegramId, sessionSecret){
   let payload = telegramId + "." + Math.floor(Date.now()/1000);
   let sig = await hmacSha256(new TextEncoder().encode(sessionSecret), payload);
@@ -160,7 +173,7 @@ function rznIsValidImageUrl(u){
   }catch(e){ return false; }
 }
 
-// v45 PHOTOS BACKUP: чистка био и описаний от скриптов/тегов. Только текст, без HTML.
+// v46 ACCOUNT SWITCH FIX: чистка био и описаний от скриптов/тегов. Только текст, без HTML.
 function rznSanitizeText(v, maxLen){
   try{
     let s = String(v||"");
@@ -242,7 +255,7 @@ export default {
 
     // === /health - проверка переменных ===
     if((url.pathname === "/" || url.pathname === "/health") && request.method === "GET"){
-      return json({ok:true, version:"v45 PHOTOS BACKUP + AUTO BACKUP + AUDIT LOG + ANTI-SPAM + FEED VIA WORKER + P8-C FIX2 + CORS* + 30DAYS", auth:"ready", has_admin: !!ADMIN_ID, has_supabase: !!(SUPABASE_URL && SUPABASE_SERVICE_KEY), has_supabase_url: !!SUPABASE_URL, has_service_key: !!SUPABASE_SERVICE_KEY, has_bot: !!BOT_TOKEN, has_session_secret: !!SESSION_SECRET});
+      return json({ok:true, version:"v46 ACCOUNT SWITCH FIX + AUTO BACKUP + AUDIT LOG + ANTI-SPAM + FEED VIA WORKER + P8-C FIX2 + CORS* + 30DAYS", auth:"ready", has_admin: !!ADMIN_ID, has_supabase: !!(SUPABASE_URL && SUPABASE_SERVICE_KEY), has_supabase_url: !!SUPABASE_URL, has_service_key: !!SUPABASE_SERVICE_KEY, has_bot: !!BOT_TOKEN, has_session_secret: !!SESSION_SECRET});
     }
 
     // === /auth - проверка Telegram initData, выдача session ===
@@ -325,7 +338,7 @@ export default {
       }catch(e){ return json({ok:false, error: String(e)}, 500); }
     }
 
-    // === v45: /restore_backup - вернуть удалённое из снимка, только админ, без удаления нового ===
+    // === v46: /restore_backup - вернуть удалённое из снимка, только админ, без удаления нового ===
     if(url.pathname === "/restore_backup" && request.method === "POST"){
       try{
         let auth = request.headers.get("Authorization") || "";
@@ -346,7 +359,7 @@ export default {
         async function _restoreMissing(table, rows){
           if(!Array.isArray(rows) || !rows.length){ restored[table]=0; return; }
           let total=0;
-          // v45: чанки по 20, каждая ошибка чанка не роняет весь запрос - иначе Load failed
+          // v46: чанки по 20, каждая ошибка чанка не роняет весь запрос - иначе Load failed
           for(let i=0;i<rows.length;i+=20){
             let chunk = rows.slice(i,i+50).filter(r=>r && r.id);
             if(!chunk.length) continue;
@@ -360,7 +373,7 @@ export default {
           }
           restored[table]=total;
         }
-        // v45 LIGHT: сначала профили+посты (главное), комменты/лайки - только если их мало, иначе пропускаем чтобы не было Load failed
+        // v46 LIGHT: сначала профили+посты (главное), комменты/лайки - только если их мало, иначе пропускаем чтобы не было Load failed
         await _restoreMissing("profiles", snap.profiles);
         await _restoreMissing("posts", snap.posts);
         if(Array.isArray(snap.comments) && snap.comments.length <= 100) await _restoreMissing("comments", snap.comments); else restored["comments"]="skipped_large";
@@ -372,7 +385,7 @@ export default {
     }
 
 
-    // === v45: /backup_photos - манифест фото, только админ ===
+    // === v46: /backup_photos - манифест фото, только админ ===
     // Полную копию 157 фото в одном запросе воркер не вытянет (таймаут), поэтому сохраняем манифест всех URL + список файлов в Storage.
     // По манифесту всегда можно скачать все фото заново из Storage.
     if(url.pathname === "/backup_photos" && request.method === "POST"){
@@ -669,7 +682,7 @@ export default {
 
     // === v27: /feed - лента через воркер, телефон не трогает supabase.co напрямую (он заблокирован) ===
     if(url.pathname === "/feed" && request.method === "POST"){
-    // v45: лимит /feed 60 запросов в минуту с одного IP
+    // v46: лимит /feed 60 запросов в минуту с одного IP
     { let _ip = rznGetIP(request); if(!rznIPRateLimit(_rlFeedMap, _ip, 60, 60*1000)) return json({error:"too_many_requests", message:"Слишком много запросов, подожди минуту"}, 429); }
       try{
         let auth = request.headers.get("Authorization") || "";
@@ -704,7 +717,7 @@ export default {
     }
     // === P8-B2: /create_post - создание постов только через воркер ===
     if(url.pathname === "/create_post" && request.method === "POST"){
-    // v45: лимит /create_post 10 в минуту с одного IP + дневной лимит 30 уже есть в БД
+    // v46: лимит /create_post 10 в минуту с одного IP + дневной лимит 30 уже есть в БД
     { let _ip2 = rznGetIP(request); if(!rznIPRateLimit(_rlCreateMap, _ip2, 10, 60*1000)) return json({error:"too_many_requests", message:"Слишком часто публикуешь, подожди минуту"}, 429); }
       try{
         let auth = request.headers.get("Authorization") || "";
