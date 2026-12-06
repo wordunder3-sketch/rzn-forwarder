@@ -119,6 +119,49 @@ async function makeSessionToken(telegramId, sessionSecret){
   return payload + "." + toHex(sig).slice(0,32);
 }
 
+// v34 IMAGE CHECK: проверка что image_url - реально прямая ссылка на картинку
+function rznIsValidImageUrl(u){
+  if(typeof u !== "string") return false;
+  let s = u.trim();
+  if(s.length < 10 || s.length > 2000) return false;
+  if(!s.startsWith("https://")) return false;
+  if(/\s/.test(s)) return false;
+  let low = s.toLowerCase();
+  if(low.includes("javascript:") || low.includes("data:") || low.includes("vbscript:") || low.includes("file:") || low.includes("blob:")) return false;
+  if(low.includes("<script") || low.includes("<iframe") || low.includes("onerror") || low.includes("onclick") || low.includes("<") || low.includes(">") || low.includes('"') || low.includes("'") || low.includes("`")) return false;
+  try{
+    let urlObj = new URL(s);
+    let path = urlObj.pathname.toLowerCase();
+    if(s.includes("/storage/v1/object/public/")) return true;
+    if(/\.(jpe?g|png|webp|gif|avif)$/.test(path)) return true;
+    return false;
+  }catch(e){ return false; }
+}
+async function rznCheckImageContentType(u){
+  try{
+    let ctrl = new AbortController();
+    let timer = setTimeout(()=>{ try{ ctrl.abort(); }catch(e){} }, 4000);
+    let r = null;
+    try{ r = await fetch(u, {method:"HEAD", redirect:"follow", signal: ctrl.signal}); }catch(e){ try{ clearTimeout(timer); }catch(e2){} return {ok:true, skipped:true}; }
+    try{ clearTimeout(timer); }catch(e){}
+    if(!r) return {ok:true, skipped:true};
+    if(r.status === 405 || r.status === 403) return {ok:true, skipped:true};
+    if(r.status === 404) return {ok:false, reason:"not found"};
+    let ct = (r.headers.get("content-type")||"").toLowerCase().split(";")[0].trim();
+    if(ct){
+      if(ct === "image/svg+xml") return {ok:false, reason:"svg blocked"};
+      if(!ct.startsWith("image/")) return {ok:false, reason:"not image: "+ct};
+    }
+    let len = r.headers.get("content-length");
+    if(len){
+      let n = parseInt(len, 10);
+      if(!isNaN(n) && n > 10*1024*1024) return {ok:false, reason:"too big"};
+      if(!isNaN(n) && n === 0) return {ok:false, reason:"empty"};
+    }
+    return {ok:true};
+  }catch(e){ return {ok:true, skipped:true}; }
+}
+
 export default {
   async fetch(request, env, ctx){
     const BOT_TOKEN = env.BOT_TOKEN || "";
@@ -152,7 +195,7 @@ export default {
 
     // === /health - проверка переменных ===
     if((url.pathname === "/" || url.pathname === "/health") && request.method === "GET"){
-      return json({ok:true, version:"v33 IMAGE CHECK + AUTO BACKUP + AUDIT LOG + ANTI-SPAM + FEED VIA WORKER + P8-C FIX2 + CORS* + 30DAYS", auth:"ready", has_admin: !!ADMIN_ID, has_supabase: !!(SUPABASE_URL && SUPABASE_SERVICE_KEY), has_supabase_url: !!SUPABASE_URL, has_service_key: !!SUPABASE_SERVICE_KEY, has_bot: !!BOT_TOKEN, has_session_secret: !!SESSION_SECRET});
+      return json({ok:true, version:"v34 IMAGE CHECK FIX + AUTO BACKUP + AUDIT LOG + ANTI-SPAM + FEED VIA WORKER + P8-C FIX2 + CORS* + 30DAYS", auth:"ready", has_admin: !!ADMIN_ID, has_supabase: !!(SUPABASE_URL && SUPABASE_SERVICE_KEY), has_supabase_url: !!SUPABASE_URL, has_service_key: !!SUPABASE_SERVICE_KEY, has_bot: !!BOT_TOKEN, has_session_secret: !!SESSION_SECRET});
     }
 
     // === /auth - проверка Telegram initData, выдача session ===
