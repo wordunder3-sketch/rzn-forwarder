@@ -22,7 +22,7 @@ function rznRateLimit(ip, limit, windowMs){
   return true;
 }
 
-// v47 PROFILE BY ID: защита /feed и /create_post от спама по IP
+// v48 ADMIN LINK FIX: защита /feed и /create_post от спама по IP
 let _rlFeedMap = new Map();
 let _rlCreateMap = new Map();
 function rznGetIP(req){
@@ -132,7 +132,7 @@ async function p6VerifyToken(token, sessionSecret, adminId, sbUrl, sbKey, envBlo
 }
 
 
-// v47 PROFILE BY ID: проверка что токен принадлежит именно тому Telegram ID, который сейчас в initData
+// v48 ADMIN LINK FIX: проверка что токен принадлежит именно тому Telegram ID, который сейчас в initData
 function rznExtractTgIdFromInitData(initData){
   try{
     if(!initData) return "";
@@ -173,7 +173,7 @@ function rznIsValidImageUrl(u){
   }catch(e){ return false; }
 }
 
-// v47 PROFILE BY ID: чистка био и описаний от скриптов/тегов. Только текст, без HTML.
+// v48 ADMIN LINK FIX: чистка био и описаний от скриптов/тегов. Только текст, без HTML.
 function rznSanitizeText(v, maxLen){
   try{
     let s = String(v||"");
@@ -255,7 +255,7 @@ export default {
 
     // === /health - проверка переменных ===
     if((url.pathname === "/" || url.pathname === "/health") && request.method === "GET"){
-      return json({ok:true, version:"v47 PROFILE BY ID + AUTO BACKUP + AUDIT LOG + ANTI-SPAM + FEED VIA WORKER + P8-C FIX2 + CORS* + 30DAYS", auth:"ready", has_admin: !!ADMIN_ID, has_supabase: !!(SUPABASE_URL && SUPABASE_SERVICE_KEY), has_supabase_url: !!SUPABASE_URL, has_service_key: !!SUPABASE_SERVICE_KEY, has_bot: !!BOT_TOKEN, has_session_secret: !!SESSION_SECRET});
+      return json({ok:true, version:"v48 ADMIN LINK FIX + AUTO BACKUP + AUDIT LOG + ANTI-SPAM + FEED VIA WORKER + P8-C FIX2 + CORS* + 30DAYS", auth:"ready", has_admin: !!ADMIN_ID, has_supabase: !!(SUPABASE_URL && SUPABASE_SERVICE_KEY), has_supabase_url: !!SUPABASE_URL, has_service_key: !!SUPABASE_SERVICE_KEY, has_bot: !!BOT_TOKEN, has_session_secret: !!SESSION_SECRET});
     }
 
     // === /auth - проверка Telegram initData, выдача session ===
@@ -292,7 +292,7 @@ export default {
     }
 
 
-    // === v47: /ensure_profile - профиль ТОЛЬКО по Telegram ID, как колокольчик. Никогда по имени. ===
+    // === v48: /ensure_profile - профиль ТОЛЬКО по Telegram ID, как колокольчик. Никогда по имени. ===
     if(url.pathname === "/ensure_profile" && request.method === "POST"){
       try{
         let auth = request.headers.get("Authorization") || "";
@@ -309,6 +309,23 @@ export default {
         if(g && g.ok && Array.isArray(g.data) && g.data.length){
           return json({ok:true, profile: g.data[0], telegram_id: tid, created: false});
         }
+        // v48 MIGRATION: если по ID нет, но клиент прислал old_name (имя из старого localStorage) и тот профиль без telegram_id - привязываем ЕГО, а не создаём новый пустой Bttn. Это одноразовая миграция для старых профилей без ID.
+        try{
+          let oldName = String(body.old_name || body.oldName || "").trim().slice(0,50);
+          if(oldName && oldName!=="Гость" && oldName!==firstName){
+            let go = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "profiles", "name=eq."+encodeURIComponent(oldName)+"&select=*&limit=5");
+            if(go && go.ok && Array.isArray(go.data)){
+              let freeOld = go.data.find(function(pr){ return !pr.telegram_id; });
+              if(freeOld && freeOld.id){
+                let up = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "profiles", "id=eq."+encodeURIComponent(String(freeOld.id)), {telegram_id: tid});
+                if(up && up.ok){
+                  let g3 = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "profiles", "telegram_id=eq."+encodeURIComponent(tid)+"&select=*&limit=1");
+                  if(g3 && g3.ok && Array.isArray(g3.data) && g3.data.length) return json({ok:true, profile: g3.data[0], telegram_id: tid, created: false, migrated: true, old_name: oldName});
+                }
+              }
+            }
+          }
+        }catch(e){}
         // Нет профиля по ID - создаём новый, НЕ привязываем чужой по имени
         let firstName = String(body.first_name || body.firstName || "").trim().slice(0,50) || "Гость";
         // Уникальное имя: если имя занято - добавляем # + последние 4 цифры ID, чтобы не слиться с чужим профилем
@@ -333,7 +350,7 @@ export default {
       }catch(e){ return json({ok:false, error: String(e)}, 500); }
     }
 
-    // === v47: /my_profile - отдать свой профиль только по токену (по ID), без имени ===
+    // === v48: /my_profile - отдать свой профиль только по токену (по ID), без имени ===
     if(url.pathname === "/my_profile" && (request.method === "GET" || request.method === "POST")){
       try{
         let auth = request.headers.get("Authorization") || "";
@@ -395,7 +412,7 @@ export default {
       }catch(e){ return json({ok:false, error: String(e)}, 500); }
     }
 
-    // === v47: /restore_backup - вернуть удалённое из снимка, только админ, без удаления нового ===
+    // === v48: /restore_backup - вернуть удалённое из снимка, только админ, без удаления нового ===
     if(url.pathname === "/restore_backup" && request.method === "POST"){
       try{
         let auth = request.headers.get("Authorization") || "";
@@ -416,7 +433,7 @@ export default {
         async function _restoreMissing(table, rows){
           if(!Array.isArray(rows) || !rows.length){ restored[table]=0; return; }
           let total=0;
-          // v47: чанки по 20, каждая ошибка чанка не роняет весь запрос - иначе Load failed
+          // v48: чанки по 20, каждая ошибка чанка не роняет весь запрос - иначе Load failed
           for(let i=0;i<rows.length;i+=20){
             let chunk = rows.slice(i,i+50).filter(r=>r && r.id);
             if(!chunk.length) continue;
@@ -430,7 +447,7 @@ export default {
           }
           restored[table]=total;
         }
-        // v47 LIGHT: сначала профили+посты (главное), комменты/лайки - только если их мало, иначе пропускаем чтобы не было Load failed
+        // v48 LIGHT: сначала профили+посты (главное), комменты/лайки - только если их мало, иначе пропускаем чтобы не было Load failed
         await _restoreMissing("profiles", snap.profiles);
         await _restoreMissing("posts", snap.posts);
         if(Array.isArray(snap.comments) && snap.comments.length <= 100) await _restoreMissing("comments", snap.comments); else restored["comments"]="skipped_large";
@@ -442,7 +459,7 @@ export default {
     }
 
 
-    // === v47: /backup_photos - манифест фото, только админ ===
+    // === v48: /backup_photos - манифест фото, только админ ===
     // Полную копию 157 фото в одном запросе воркер не вытянет (таймаут), поэтому сохраняем манифест всех URL + список файлов в Storage.
     // По манифесту всегда можно скачать все фото заново из Storage.
     if(url.pathname === "/backup_photos" && request.method === "POST"){
@@ -739,7 +756,7 @@ export default {
 
     // === v27: /feed - лента через воркер, телефон не трогает supabase.co напрямую (он заблокирован) ===
     if(url.pathname === "/feed" && request.method === "POST"){
-    // v47: лимит /feed 60 запросов в минуту с одного IP
+    // v48: лимит /feed 60 запросов в минуту с одного IP
     { let _ip = rznGetIP(request); if(!rznIPRateLimit(_rlFeedMap, _ip, 60, 60*1000)) return json({error:"too_many_requests", message:"Слишком много запросов, подожди минуту"}, 429); }
       try{
         let auth = request.headers.get("Authorization") || "";
@@ -774,7 +791,7 @@ export default {
     }
     // === P8-B2: /create_post - создание постов только через воркер ===
     if(url.pathname === "/create_post" && request.method === "POST"){
-    // v47: лимит /create_post 10 в минуту с одного IP + дневной лимит 30 уже есть в БД
+    // v48: лимит /create_post 10 в минуту с одного IP + дневной лимит 30 уже есть в БД
     { let _ip2 = rznGetIP(request); if(!rznIPRateLimit(_rlCreateMap, _ip2, 10, 60*1000)) return json({error:"too_many_requests", message:"Слишком часто публикуешь, подожди минуту"}, 429); }
       try{
         let auth = request.headers.get("Authorization") || "";
