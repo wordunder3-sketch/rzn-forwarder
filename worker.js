@@ -203,7 +203,7 @@ export default {
 
     // === /health - проверка переменных ===
     if((url.pathname === "/" || url.pathname === "/health") && request.method === "GET"){
-      return json({ok:true, version:"v35 IMAGE CHECK RELAX + AUTO BACKUP + AUDIT LOG + ANTI-SPAM + FEED VIA WORKER + P8-C FIX2 + CORS* + 30DAYS", auth:"ready", has_admin: !!ADMIN_ID, has_supabase: !!(SUPABASE_URL && SUPABASE_SERVICE_KEY), has_supabase_url: !!SUPABASE_URL, has_service_key: !!SUPABASE_SERVICE_KEY, has_bot: !!BOT_TOKEN, has_session_secret: !!SESSION_SECRET});
+      return json({ok:true, version:"v36 DUP RENAME FIX + AUTO BACKUP + AUDIT LOG + ANTI-SPAM + FEED VIA WORKER + P8-C FIX2 + CORS* + 30DAYS", auth:"ready", has_admin: !!ADMIN_ID, has_supabase: !!(SUPABASE_URL && SUPABASE_SERVICE_KEY), has_supabase_url: !!SUPABASE_URL, has_service_key: !!SUPABASE_SERVICE_KEY, has_bot: !!BOT_TOKEN, has_session_secret: !!SESSION_SECRET});
     }
 
     // === /auth - проверка Telegram initData, выдача session ===
@@ -687,15 +687,26 @@ export default {
         let cover = (body.cover_url===null || body.cover_url===undefined) ? null : String(body.cover_url||"").trim().slice(0,2000);
         if(cover){
           if(!rznIsValidImageUrl(cover)) return json({ok:false, error:"bad cover_url - нужна прямая ссылка https:// на картинку .jpg/.png/.webp/.gif"}, 400);
-          try{ let _chkC = await rznCheckImageContentType(cover); if(!_chkC.ok) return json({ok:false, error:"bad cover_url - по ссылке не картинка"}, 400); }catch(e){}
+          try{ let _chkC = await rznCheckImageContentType(cover); if(!_chkC.ok && _chkC && _chkC.status!==0) { /* v36: если сеть не ответила - не блокируем, только если точно не картинка */ if(String(_chkC.error||"").indexOf("not image")!==-1) return json({ok:false, error:"bad cover_url - по ссылке не картинка"}, 400); } }catch(e){}
         }
-        // Найти свой профиль по telegram_id
+        // v36: найти свой профиль по telegram_id + профиль по oldName (может быть дубль без telegram_id)
         let own = null;
         try{
           let g = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "profiles", "telegram_id=eq."+encodeURIComponent(String(v.telegram_id))+"&select=*&limit=1");
           if(g && g.ok && Array.isArray(g.data) && g.data.length) own = g.data[0];
         }catch(e){}
+        let byOld = null;
+        try{
+          if(oldName){
+            let go = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "profiles", "name=eq."+encodeURIComponent(oldName)+"&select=*&limit=1");
+            if(go && go.ok && Array.isArray(go.data) && go.data.length) byOld = go.data[0];
+          }
+        }catch(e){}
+        // v36 DUP FIX: если ты сейчас на дубле (oldName = Amannov без telegram_id), а свой по telegram_id - Aman,
+        // переименовываем именно дубль, а не Aman. Иначе воркер переименовывал Aman и падал на unique telegram_id.
+        let isDupRename = !!(byOld && own && String(byOld.id)!==String(own.id) && !byOld.telegram_id && oldName && String(oldName)!==String(own.name||""));
         let effectiveOld = own ? String(own.name||"") : oldName;
+        if(isDupRename) effectiveOld = oldName;
         // Если переименование и имя занято другим telegram_id - отклонить
         if(newName !== effectiveOld){
           let chk = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "profiles", "name=eq."+encodeURIComponent(newName)+"&select=telegram_id,name&limit=5");
@@ -707,9 +718,23 @@ export default {
         let fields = {name: newName, years: years, bio: bio, instagram: inst, telegram: tg, vk: vk, role: role};
         if(cover) fields.cover_url = cover;
         let savedProfile = null;
+        // v36: переименование дубля - PATCH только дубля, telegram_id не трогаем, Aman не трогаем
+        if(isDupRename && byOld && byOld.id){
+          let upDup = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "profiles", "id=eq."+encodeURIComponent(String(byOld.id)), fields);
+          if(!upDup || !upDup.ok) return json({ok:false, error:"save_profile failed: "+JSON.stringify(upDup && (upDup.data||upDup.error) || "")}, 500);
+          savedProfile = (upDup.data && Array.isArray(upDup.data) && upDup.data[0]) ? upDup.data[0] : byOld;
+          // Посты дубля со старого имени на новое (только те, что у дубля)
+          try{
+            await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "posts", "author_name=eq."+encodeURIComponent(oldName)+"&author_id=is.null", {author_name: newName});
+            await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "reactions", "user_id=eq."+encodeURIComponent(oldName), {user_id: newName});
+            await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "comments", "author_name=eq."+encodeURIComponent(oldName), {author_name: newName});
+            await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "profile_saves", "user_name=eq."+encodeURIComponent(oldName), {user_name: newName});
+          }catch(e){}
+          return json({ok:true, action:"save_profile", profile: savedProfile, renamed: true, old_name: oldName, new_name: newName, dup_rename: true});
+        }
         if(own && own.id){
           let up = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "profiles", "id=eq."+encodeURIComponent(String(own.id)), fields);
-          if(!up || !up.ok) return json({ok:false, error:"save_profile failed"}, 500);
+          if(!up || !up.ok) return json({ok:false, error:"save_profile failed: "+JSON.stringify(up && (up.data||up.error) || "")}, 500);
           savedProfile = (up.data && Array.isArray(up.data) && up.data[0]) ? up.data[0] : own;
         } else {
           // Нет своего профиля - сначала подхватить свободный профиль с тем же именем (без telegram_id), а не создавать дубль
@@ -725,7 +750,7 @@ export default {
           if(freeToAdopt && freeToAdopt.id){
             let adoptFields = Object.assign({}, fields, {telegram_id: String(v.telegram_id)});
             let upA = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "profiles", "id=eq."+encodeURIComponent(String(freeToAdopt.id)), adoptFields);
-            if(!upA || !upA.ok) return json({ok:false, error:"save_profile failed"}, 500);
+            if(!upA || !upA.ok) return json({ok:false, error:"save_profile failed: "+JSON.stringify(upA && (upA.data||upA.error) || "")}, 500);
             savedProfile = (upA.data && Array.isArray(upA.data) && upA.data[0]) ? upA.data[0] : freeToAdopt;
             // После подхвата - переименование уже учтено в fields, но посты ещё со старого имени
             if(effectiveOld && effectiveOld!==newName){
@@ -744,7 +769,7 @@ export default {
           if(chk2 && chk2.ok && Array.isArray(chk2.data) && chk2.data.length) return json({ok:false, error:"name taken - этот ник уже занят"}, 409);
           let payload = Object.assign({}, fields, {telegram_id: String(v.telegram_id), titles: [], is_legend: false, bonus_xp: 0});
           let ins = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "POST", "profiles", "on_conflict=name", payload);
-          if(!ins || !ins.ok) return json({ok:false, error:"save_profile failed"}, 500);
+          if(!ins || !ins.ok) return json({ok:false, error:"save_profile failed: "+JSON.stringify(ins && (ins.data||ins.error) || "")}, 500);
           savedProfile = (ins.data && Array.isArray(ins.data) && ins.data[0]) ? ins.data[0] : payload;
         }
         // Если переименование - обновить все свои записи со старого имени на новое
