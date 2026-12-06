@@ -132,12 +132,18 @@ function rznIsValidImageUrl(u){
   try{
     let urlObj = new URL(s);
     let path = urlObj.pathname.toLowerCase();
-    if(s.includes("/storage/v1/object/public/")) return true;
-    if(/\.(jpe?g|png|webp|gif|avif)$/.test(path)) return true;
+    let host = urlObj.hostname.toLowerCase();
+    // Supabase - доверенный, сайт грузит туда. Разрешаем и public, и sign (подписанные ссылки), любой формат
+    if(host.endsWith(".supabase.co") || host === "supabase.co") return true;
+    if(s.includes("/storage/v1/object/")) return true;
+    // Иначе нужен формат картинки. Разрешаем и heic - айфон фоткает в heic, сайт переименовывает в .jpg но контент может быть heic
+    if(/\.(jpe?g|png|webp|gif|avif|heic|heif)$/.test(path)) return true;
     return false;
   }catch(e){ return false; }
 }
 async function rznCheckImageContentType(u){
+  // Для Supabase вообще не делаем HEAD - там свои Content-Type, часто application/octet-stream, а файл при этом нормальный
+  try{ let _h = new URL(u).hostname.toLowerCase(); if(_h.endsWith(".supabase.co") || u.includes("/storage/v1/object/")) return {ok:true, skipped:true}; }catch(e){}
   try{
     let ctrl = new AbortController();
     let timer = setTimeout(()=>{ try{ ctrl.abort(); }catch(e){} }, 4000);
@@ -150,6 +156,8 @@ async function rznCheckImageContentType(u){
     let ct = (r.headers.get("content-type")||"").toLowerCase().split(";")[0].trim();
     if(ct){
       if(ct === "image/svg+xml") return {ok:false, reason:"svg blocked"};
+      // application/octet-stream - не блокируем, многие хостинги так отдают картинки без Content-Type
+      if(ct === "application/octet-stream" || ct === "binary/octet-stream") return {ok:true, skipped:true};
       if(!ct.startsWith("image/")) return {ok:false, reason:"not image: "+ct};
     }
     let len = r.headers.get("content-length");
@@ -195,7 +203,7 @@ export default {
 
     // === /health - проверка переменных ===
     if((url.pathname === "/" || url.pathname === "/health") && request.method === "GET"){
-      return json({ok:true, version:"v34 IMAGE CHECK FIX + AUTO BACKUP + AUDIT LOG + ANTI-SPAM + FEED VIA WORKER + P8-C FIX2 + CORS* + 30DAYS", auth:"ready", has_admin: !!ADMIN_ID, has_supabase: !!(SUPABASE_URL && SUPABASE_SERVICE_KEY), has_supabase_url: !!SUPABASE_URL, has_service_key: !!SUPABASE_SERVICE_KEY, has_bot: !!BOT_TOKEN, has_session_secret: !!SESSION_SECRET});
+      return json({ok:true, version:"v35 IMAGE CHECK RELAX + AUTO BACKUP + AUDIT LOG + ANTI-SPAM + FEED VIA WORKER + P8-C FIX2 + CORS* + 30DAYS", auth:"ready", has_admin: !!ADMIN_ID, has_supabase: !!(SUPABASE_URL && SUPABASE_SERVICE_KEY), has_supabase_url: !!SUPABASE_URL, has_service_key: !!SUPABASE_SERVICE_KEY, has_bot: !!BOT_TOKEN, has_session_secret: !!SESSION_SECRET});
     }
 
     // === /auth - проверка Telegram initData, выдача session ===
