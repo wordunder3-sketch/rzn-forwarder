@@ -22,7 +22,7 @@ function rznRateLimit(ip, limit, windowMs){
   return true;
 }
 
-// v48 ADMIN LINK FIX: защита /feed и /create_post от спама по IP
+// v49 AVATAR EDIT + ADMIN LINK FIX: защита /feed и /create_post от спама по IP
 let _rlFeedMap = new Map();
 let _rlCreateMap = new Map();
 function rznGetIP(req){
@@ -74,7 +74,6 @@ async function verifyInitData(initData, botToken){
     return user; // {id, first_name, username, ...}
   }catch(e){ return null; }
 }
-
 
 // === P6: Supabase helpers для блока и отзыва сессий ===
 async function sbRest(sbUrl, sbKey, method, table, query, body){
@@ -131,8 +130,7 @@ async function p6VerifyToken(token, sessionSecret, adminId, sbUrl, sbKey, envBlo
   return {ok:true, telegram_id: tid, ts: ts, is_admin: tid === String(adminId)};
 }
 
-
-// v48 ADMIN LINK FIX: проверка что токен принадлежит именно тому Telegram ID, который сейчас в initData
+// v49 AVATAR EDIT + ADMIN LINK FIX: проверка что токен принадлежит именно тому Telegram ID, который сейчас в initData
 function rznExtractTgIdFromInitData(initData){
   try{
     if(!initData) return "";
@@ -173,7 +171,7 @@ function rznIsValidImageUrl(u){
   }catch(e){ return false; }
 }
 
-// v48 ADMIN LINK FIX: чистка био и описаний от скриптов/тегов. Только текст, без HTML.
+// v49 AVATAR EDIT + ADMIN LINK FIX: чистка био и описаний от скриптов/тегов. Только текст, без HTML.
 function rznSanitizeText(v, maxLen){
   try{
     let s = String(v||"");
@@ -183,7 +181,7 @@ function rznSanitizeText(v, maxLen){
     s = s.replace(/<\s*(script|iframe|style|object|embed|form|link|meta)[^>]*\/?>/gi, "");
     // Убираем все остальные теги
     s = s.replace(/<[^>]*>/g, "");
-    // Убираем javascript:/data:/vbscript: и on*=
+    // Убираем javascript:/data:[STRIPPED] и on*=
     s = s.replace(/(javascript|data|vbscript)\s*:/gi, "");
     s = s.replace(/on\w+\s*=/gi, "");
     // Убираем остатки угловых скобок и кавычек-ловушек
@@ -255,7 +253,7 @@ export default {
 
     // === /health - проверка переменных ===
     if((url.pathname === "/" || url.pathname === "/health") && request.method === "GET"){
-      return json({ok:true, version:"v48 ADMIN LINK FIX + AUTO BACKUP + AUDIT LOG + ANTI-SPAM + FEED VIA WORKER + P8-C FIX2 + CORS* + 30DAYS", auth:"ready", has_admin: !!ADMIN_ID, has_supabase: !!(SUPABASE_URL && SUPABASE_SERVICE_KEY), has_supabase_url: !!SUPABASE_URL, has_service_key: !!SUPABASE_SERVICE_KEY, has_bot: !!BOT_TOKEN, has_session_secret: !!SESSION_SECRET});
+      return json({ok:true, version:"v49 AVATAR EDIT + ADMIN LINK FIX + AUTO BACKUP + AUDIT LOG + ANTI-SPAM + FEED VIA WORKER + P8-C FIX2 + CORS* + 30DAYS", auth:"ready", has_admin: !!ADMIN_ID, has_supabase: !!(SUPABASE_URL && SUPABASE_SERVICE_KEY), has_supabase_url: !!SUPABASE_URL, has_service_key: !!SUPABASE_SERVICE_KEY, has_bot: !!BOT_TOKEN, has_session_secret: !!SESSION_SECRET});
     }
 
     // === /auth - проверка Telegram initData, выдача session ===
@@ -276,7 +274,6 @@ export default {
       }catch(e){ return json({ok:false, error: String(e)}, 500); }
     }
 
-
     // === P6: /check - проверка живой сессии (блок / отзыв / просрочка) ===
     if(url.pathname === "/check" && request.method === "POST"){
       try{
@@ -290,7 +287,6 @@ export default {
         return json({ok:true, telegram_id: v.telegram_id, is_admin: v.is_admin, isAdmin: v.is_admin, ts: v.ts});
       }catch(e){ return json({ok:false, error: String(e)}, 500); }
     }
-
 
     // === v48: /ensure_profile - профиль ТОЛЬКО по Telegram ID, как колокольчик. Никогда по имени. ===
     if(url.pathname === "/ensure_profile" && request.method === "POST"){
@@ -379,7 +375,7 @@ export default {
         return json({ok:true, logs: res.data||[]});
       }catch(e){ return json({ok:false, error: String(e)}, 500); }
     }
-    // === v30: /backup + /backup_list - снимок базы, только админ ===
+        // === v30: /backup + /backup_list - снимок базы, только админ ===
     if((url.pathname === "/backup" || url.pathname === "/backup_list") && (request.method === "GET" || request.method === "POST")){
       try{
         let auth = request.headers.get("Authorization") || "";
@@ -457,7 +453,6 @@ export default {
         return json({ok:true, action:"restore_backup", backup_id: backupId, restored, note:"Вернулись только удалённые. Новые данные не удалялись."});
       }catch(e){ return json({ok:false, error: String(e)}, 500); }
     }
-
 
     // === v48: /backup_photos - манифест фото, только админ ===
     // Полную копию 157 фото в одном запросе воркер не вытянет (таймаут), поэтому сохраняем манифест всех URL + список файлов в Storage.
@@ -892,7 +887,12 @@ export default {
         let tg = rznSanitizeText(body.telegram||body.tg||"", 200);
         let vk = rznSanitizeText(body.vk||"", 200);
         let role = String(body.role||"writer").trim().slice(0,20);
-                // v69 AVATAR EDIT: аватарка ставится внутри приложения, сохраняется в profiles.avatar_url
+        let cover = (body.cover_url===null || body.cover_url===undefined) ? null : String(body.cover_url||"").trim().slice(0,2000);
+        if(cover){
+          // v38: только формат, без внешнего fetch HEAD - fetch мог висеть и давать Load failed
+          if(!rznIsValidImageUrl(cover)) return json({ok:false, error:"bad cover_url - нужна прямая ссылка https:// на картинку .jpg/.png/.webp/.gif"}, 400);
+        }
+        // v69 AVATAR EDIT: аватарка ставится внутри приложения, сохраняется в profiles.avatar_url
         let avatar = (body.avatar_url===null) ? null : (body.avatar_url===undefined ? undefined : String(body.avatar_url||"").trim().slice(0,2000));
         if(avatar){
           if(!rznIsValidImageUrl(avatar)) return json({ok:false, error:"bad avatar_url - нужна прямая ссылка https:// на картинку .jpg/.png/.webp/.gif"}, 400);
@@ -923,7 +923,7 @@ export default {
             if(clash) return json({ok:false, error:"name taken - этот ник уже занят"}, 409);
           }
         }
-                let fields = {name: newName, years: years, bio: bio, instagram: inst, telegram: tg, vk: vk, role: role};
+        let fields = {name: newName, years: years, bio: bio, instagram: inst, telegram: tg, vk: vk, role: role};
         if(cover) fields.cover_url = cover;
         if(avatar!==undefined) fields.avatar_url = avatar;
         let savedProfile = null;
