@@ -22,7 +22,7 @@ function rznRateLimit(ip, limit, windowMs){
   return true;
 }
 
-// v49 AVATAR EDIT + ADMIN LINK FIX: защита /feed и /create_post от спама по IP
+// v51 BIO KEEP + ADMIN LINK FIX: защита /feed и /create_post от спама по IP
 let _rlFeedMap = new Map();
 let _rlCreateMap = new Map();
 function rznGetIP(req){
@@ -74,6 +74,7 @@ async function verifyInitData(initData, botToken){
     return user; // {id, first_name, username, ...}
   }catch(e){ return null; }
 }
+
 
 // === P6: Supabase helpers для блока и отзыва сессий ===
 async function sbRest(sbUrl, sbKey, method, table, query, body){
@@ -130,7 +131,8 @@ async function p6VerifyToken(token, sessionSecret, adminId, sbUrl, sbKey, envBlo
   return {ok:true, telegram_id: tid, ts: ts, is_admin: tid === String(adminId)};
 }
 
-// v49 AVATAR EDIT + ADMIN LINK FIX: проверка что токен принадлежит именно тому Telegram ID, который сейчас в initData
+
+// v51 BIO KEEP + ADMIN LINK FIX: проверка что токен принадлежит именно тому Telegram ID, который сейчас в initData
 function rznExtractTgIdFromInitData(initData){
   try{
     if(!initData) return "";
@@ -171,7 +173,7 @@ function rznIsValidImageUrl(u){
   }catch(e){ return false; }
 }
 
-// v49 AVATAR EDIT + ADMIN LINK FIX: чистка био и описаний от скриптов/тегов. Только текст, без HTML.
+// v51 BIO KEEP + ADMIN LINK FIX: чистка био и описаний от скриптов/тегов. Только текст, без HTML.
 function rznSanitizeText(v, maxLen){
   try{
     let s = String(v||"");
@@ -181,7 +183,7 @@ function rznSanitizeText(v, maxLen){
     s = s.replace(/<\s*(script|iframe|style|object|embed|form|link|meta)[^>]*\/?>/gi, "");
     // Убираем все остальные теги
     s = s.replace(/<[^>]*>/g, "");
-    // Убираем javascript:/data:[STRIPPED] и on*=
+    // Убираем javascript:/data:/vbscript: и on*=
     s = s.replace(/(javascript|data|vbscript)\s*:/gi, "");
     s = s.replace(/on\w+\s*=/gi, "");
     // Убираем остатки угловых скобок и кавычек-ловушек
@@ -253,7 +255,7 @@ export default {
 
     // === /health - проверка переменных ===
     if((url.pathname === "/" || url.pathname === "/health") && request.method === "GET"){
-      return json({ok:true, version:"v49 AVATAR EDIT + ADMIN LINK FIX + AUTO BACKUP + AUDIT LOG + ANTI-SPAM + FEED VIA WORKER + P8-C FIX2 + CORS* + 30DAYS", auth:"ready", has_admin: !!ADMIN_ID, has_supabase: !!(SUPABASE_URL && SUPABASE_SERVICE_KEY), has_supabase_url: !!SUPABASE_URL, has_service_key: !!SUPABASE_SERVICE_KEY, has_bot: !!BOT_TOKEN, has_session_secret: !!SESSION_SECRET});
+      return json({ok:true, version:"v51 BIO KEEP + ADMIN LINK FIX + AUTO BACKUP + AUDIT LOG + ANTI-SPAM + FEED VIA WORKER + P8-C FIX2 + CORS* + 30DAYS", auth:"ready", has_admin: !!ADMIN_ID, has_supabase: !!(SUPABASE_URL && SUPABASE_SERVICE_KEY), has_supabase_url: !!SUPABASE_URL, has_service_key: !!SUPABASE_SERVICE_KEY, has_bot: !!BOT_TOKEN, has_session_secret: !!SESSION_SECRET});
     }
 
     // === /auth - проверка Telegram initData, выдача session ===
@@ -274,6 +276,7 @@ export default {
       }catch(e){ return json({ok:false, error: String(e)}, 500); }
     }
 
+
     // === P6: /check - проверка живой сессии (блок / отзыв / просрочка) ===
     if(url.pathname === "/check" && request.method === "POST"){
       try{
@@ -287,6 +290,7 @@ export default {
         return json({ok:true, telegram_id: v.telegram_id, is_admin: v.is_admin, isAdmin: v.is_admin, ts: v.ts});
       }catch(e){ return json({ok:false, error: String(e)}, 500); }
     }
+
 
     // === v48: /ensure_profile - профиль ТОЛЬКО по Telegram ID, как колокольчик. Никогда по имени. ===
     if(url.pathname === "/ensure_profile" && request.method === "POST"){
@@ -375,7 +379,7 @@ export default {
         return json({ok:true, logs: res.data||[]});
       }catch(e){ return json({ok:false, error: String(e)}, 500); }
     }
-        // === v30: /backup + /backup_list - снимок базы, только админ ===
+    // === v30: /backup + /backup_list - снимок базы, только админ ===
     if((url.pathname === "/backup" || url.pathname === "/backup_list") && (request.method === "GET" || request.method === "POST")){
       try{
         let auth = request.headers.get("Authorization") || "";
@@ -453,6 +457,7 @@ export default {
         return json({ok:true, action:"restore_backup", backup_id: backupId, restored, note:"Вернулись только удалённые. Новые данные не удалялись."});
       }catch(e){ return json({ok:false, error: String(e)}, 500); }
     }
+
 
     // === v48: /backup_photos - манифест фото, только админ ===
     // Полную копию 157 фото в одном запросе воркер не вытянет (таймаут), поэтому сохраняем манифест всех URL + список файлов в Storage.
@@ -881,11 +886,20 @@ export default {
         if(!newName) return json({ok:false, error:"no new_name"}, 400);
         if(newName==="Гость") return json({ok:false, error:"bad name"}, 400);
         if(newName.includes("<") || newName.includes(">") || newName.includes("javascript:")) return json({ok:false, error:"bad name"}, 400);
-        let years = body.years ? parseInt(body.years) : null;
-        let bio = rznSanitizeText(body.bio||"", 500);
-        let inst = rznSanitizeText(body.instagram||body.inst||"", 200);
-        let tg = rznSanitizeText(body.telegram||body.tg||"", 200);
-        let vk = rznSanitizeText(body.vk||"", 200);
+        // v51 BIO KEEP: различаем «поле не прислали / форма не загрузилась» и «пользователь осознанно стёр».
+        // Старый код делал bio = body.bio || "" — пустая форма (био ещё не подгрузилось, или подгрузился пустой дубль)
+        // превращалась в "" и перезаписывала настоящее био в базе в том же запросе, что и переименование.
+        let bioWasLoaded = (body.bio_was_loaded===true || body.profile_loaded===true);
+        let yearsProvided = (body.years!==undefined);
+        let yearsVal = (body.years===undefined || body.years===null || body.years==="") ? null : parseInt(body.years);
+        let bioProvided = (body.bio!==undefined && body.bio!==null);
+        let bio = bioProvided ? rznSanitizeText(body.bio||"", 500) : undefined;
+        let instProvided = (body.instagram!==undefined || body.inst!==undefined);
+        let inst = instProvided ? rznSanitizeText(body.instagram||body.inst||"", 200) : undefined;
+        let tgProvided = (body.telegram!==undefined || body.tg!==undefined);
+        let tg = tgProvided ? rznSanitizeText(body.telegram||body.tg||"", 200) : undefined;
+        let vkProvided = (body.vk!==undefined);
+        let vk = vkProvided ? rznSanitizeText(body.vk||"", 200) : undefined;
         let role = String(body.role||"writer").trim().slice(0,20);
         let cover = (body.cover_url===null || body.cover_url===undefined) ? null : String(body.cover_url||"").trim().slice(0,2000);
         if(cover){
@@ -923,9 +937,22 @@ export default {
             if(clash) return json({ok:false, error:"name taken - этот ник уже занят"}, 409);
           }
         }
-        let fields = {name: newName, years: years, bio: bio, instagram: inst, telegram: tg, vk: vk, role: role};
+        // v51 BIO KEEP: если имя НЕ менялось (поменяли только био/обложку/аватарку) — НЕ шлём name в PATCH вообще.
+// Иначе старый триггер в базе (если SQL ещё не обновлён) видел бы UPDATE профиля и блокировал бы его как «переименование».
+        // А ещё это убирает ложный «rename too soon» при сохранении био/обложки после своего же переименования.
+        // v51 BIO KEEP: в PATCH кладём только то, что реально прислали и что не выглядит как «пустая незагруженная форма».
+        // Правило: если поле прислали пустым, а в базе оно непустое, и сайт НЕ подтвердил, что форма загрузилась (bio_was_loaded) — поле НЕ трогаем, старое значение сохраняется.
+        // Если сайт подтвердил загрузку (v72 шлёт bio_was_loaded=true) — пустое значит «стёр осознанно», разрешаем стереть.
+        let _preserveTarget = (isDupRename && byOld) ? byOld : own;
+        let fields = {role: role};
+        if(yearsProvided && !(!bioWasLoaded && yearsVal===null && _preserveTarget && _preserveTarget.years!=null)) fields.years = yearsVal;
+        if(bio!==undefined && !(!bioWasLoaded && bio==="" && _preserveTarget && _preserveTarget.bio)) fields.bio = bio;
+        if(inst!==undefined && !(!bioWasLoaded && inst==="" && _preserveTarget && _preserveTarget.instagram)) fields.instagram = inst;
+        if(tg!==undefined && !(!bioWasLoaded && tg==="" && _preserveTarget && _preserveTarget.telegram)) fields.telegram = tg;
+        if(vk!==undefined && !(!bioWasLoaded && vk==="" && _preserveTarget && _preserveTarget.vk)) fields.vk = vk;
+        if(newName !== effectiveOld) fields.name = newName;
         if(cover) fields.cover_url = cover;
-        if(avatar!==undefined) fields.avatar_url = avatar;
+        if(avatar!==undefined && !(!bioWasLoaded && avatar===null && _preserveTarget && _preserveTarget.avatar_url)) fields.avatar_url = avatar;
         let savedProfile = null;
         // v36: переименование дубля - PATCH только дубля, telegram_id не трогаем, Aman не трогаем
         if(isDupRename && byOld && byOld.id){
@@ -988,6 +1015,7 @@ export default {
           let chk2 = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "profiles", "name=eq."+encodeURIComponent(newName)+"&select=id&limit=1");
           if(chk2 && chk2.ok && Array.isArray(chk2.data) && chk2.data.length) return json({ok:false, error:"name taken - этот ник уже занят"}, 409);
           let payload = Object.assign({}, fields, {telegram_id: String(v.telegram_id), titles: [], is_legend: false, bonus_xp: 0});
+          payload.name = newName; // v50: создание — имя обязательно, даже если fields.name не ставили
           let ins = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "POST", "profiles", "on_conflict=name", payload);
           if(!ins || !ins.ok) return json({ok:false, error:"save_profile failed: "+JSON.stringify(ins && (ins.data||ins.error) || "")}, 500);
           savedProfile = (ins.data && Array.isArray(ins.data) && ins.data[0]) ? ins.data[0] : payload;
