@@ -892,10 +892,10 @@ export default {
         let tg = rznSanitizeText(body.telegram||body.tg||"", 200);
         let vk = rznSanitizeText(body.vk||"", 200);
         let role = String(body.role||"writer").trim().slice(0,20);
-        let cover = (body.cover_url===null || body.cover_url===undefined) ? null : String(body.cover_url||"").trim().slice(0,2000);
-        if(cover){
-          // v38: только формат, без внешнего fetch HEAD - fetch мог висеть и давать Load failed
-          if(!rznIsValidImageUrl(cover)) return json({ok:false, error:"bad cover_url - нужна прямая ссылка https:// на картинку .jpg/.png/.webp/.gif"}, 400);
+                // v69 AVATAR EDIT: аватарка ставится внутри приложения, сохраняется в profiles.avatar_url
+        let avatar = (body.avatar_url===null) ? null : (body.avatar_url===undefined ? undefined : String(body.avatar_url||"").trim().slice(0,2000));
+        if(avatar){
+          if(!rznIsValidImageUrl(avatar)) return json({ok:false, error:"bad avatar_url - нужна прямая ссылка https:// на картинку .jpg/.png/.webp/.gif"}, 400);
         }
         // v36: найти свой профиль по telegram_id + профиль по oldName (может быть дубль без telegram_id)
         let own = null;
@@ -923,8 +923,9 @@ export default {
             if(clash) return json({ok:false, error:"name taken - этот ник уже занят"}, 409);
           }
         }
-        let fields = {name: newName, years: years, bio: bio, instagram: inst, telegram: tg, vk: vk, role: role};
+                let fields = {name: newName, years: years, bio: bio, instagram: inst, telegram: tg, vk: vk, role: role};
         if(cover) fields.cover_url = cover;
+        if(avatar!==undefined) fields.avatar_url = avatar;
         let savedProfile = null;
         // v36: переименование дубля - PATCH только дубля, telegram_id не трогаем, Aman не трогаем
         if(isDupRename && byOld && byOld.id){
