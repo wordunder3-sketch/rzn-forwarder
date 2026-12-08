@@ -1,4 +1,4 @@
-// RZN v55 TONADS 08.12.2026: v54 + /tonads (TONAds webhook) + /tonads_status, остальное без изменений
+// RZN v55.1 TONADS FIX REAL FORMAT 08.12.2026: v55 + реальный формат TONAds {eventId, projectId, task_finish:{tgId,payload}} + подпись X-TonAds-Signature sha256=, остальное без изменений
 // TONAds: projectId 704, webhook https://rzn-forwarder.wordunder3.workers.dev/tonads, secret только в env TONADS_WEBHOOK_SECRET
 // Награды: daily +10 XP (bonus_xp), rename = сброс last_rename_at на -25ч (1 extra rename), glow = glow_until +24ч + glow_color
 // Лимиты: 1 раз в сутки на каждый пункт, по Telegram ID, календарный день Москва. Дедupe по event_id.
@@ -259,7 +259,7 @@ export default {
 
     // === /health - проверка переменных ===
     if((url.pathname === "/" || url.pathname === "/health") && request.method === "GET"){
-      return json({ok:true, version:"v55 TONADS + HASHTAGS + RENAME IDEMPOTENT + ADMIN LINK FIX + AUTO BACKUP + AUDIT LOG + ANTI-SPAM + FEED VIA WORKER + P8-C FIX2 + CORS* + 30DAYS", auth:"ready", has_admin: !!ADMIN_ID, has_supabase: !!(SUPABASE_URL && SUPABASE_SERVICE_KEY), has_supabase_url: !!SUPABASE_URL, has_service_key: !!SUPABASE_SERVICE_KEY, has_bot: !!BOT_TOKEN, has_session_secret: !!SESSION_SECRET});
+      return json({ok:true, version:"v55.1 TONADS REAL FORMAT + HASHTAGS + RENAME IDEMPOTENT + ADMIN LINK FIX + AUTO BACKUP + AUDIT LOG + ANTI-SPAM + FEED VIA WORKER + P8-C FIX2 + CORS* + 30DAYS", auth:"ready", has_admin: !!ADMIN_ID, has_supabase: !!(SUPABASE_URL && SUPABASE_SERVICE_KEY), has_supabase_url: !!SUPABASE_URL, has_service_key: !!SUPABASE_SERVICE_KEY, has_bot: !!BOT_TOKEN, has_session_secret: !!SESSION_SECRET});
     }
 
     // === /auth - проверка Telegram initData, выдача session ===
@@ -299,6 +299,13 @@ export default {
         let rawBody = await request.text().catch(()=> "");
         let body = {};
         try{ body = rawBody ? JSON.parse(rawBody) : {}; }catch(e){ body = {}; }
+        // --- РЕАЛЬНЫЙ формат: {eventId, projectId, task_finish:{tgId,payload}} / task_payment ---
+        let _taskFinish = body.task_finish || body.taskFinish || null;
+        let _taskPayment = body.task_payment || body.taskPayment || null;
+        // task_payment — выплата нам, награду НЕ выдаём, просто 200 (TONAds ждёт 10 сек)
+        if(_taskPayment){
+          return json({ok:true, ignored:true, reason:"task_payment", title:"RZN WALLS", text:"Принято", link: TONADS_LINK});
+        }
         let _etype = String(body.type || body.task_type || body.event || body.event_type || "").toLowerCase();
         if(_etype === "task_payment" || _etype === "payment" || _etype === "pay"){
           return json({ok:true, ignored:true, reason:"task_payment", title:"RZN WALLS", text:"Принято", link: TONADS_LINK});
@@ -306,6 +313,7 @@ export default {
         if(_etype === "check" || _etype === "ping" || _etype === "test" || body.check === true || body.ping === true){
           return json({ok:true, check:"ok", title:"RZN WALLS — проверка", text:"Подключение работает", link: TONADS_LINK});
         }
+        // --- подпись: X-TonAds-Signature = "sha256=" + HMAC-SHA256(secret, rawBody) hex ---
         let _sigHeader = "";
         try{
           for(let _h of ["x-tonads-signature","x-tonads-sign","x-signature","signature","x-tonads-sig","tonads-signature"]){
@@ -324,34 +332,43 @@ export default {
             let _b64 = btoa(String.fromCharCode(...new Uint8Array(_sigBytes)));
             let _norm = _sig.replace(/^v1=/,"").replace(/^sha256=/,"").trim();
             if(_norm === _hex || _norm === _b64 || _sig.indexOf(_hex) !== -1) _okSig = true;
-            if(!_okSig){
-              let _alt1 = String(body.event_id || body.eventId || body.id || "") + "." + String(body.payload || "");
-              let _a1 = toHex(await hmacSha256(_key, _alt1));
-              if(_norm === _a1 || _sig.indexOf(_a1) !== -1) _okSig = true;
-            }
-            if(!_okSig){
-              let _alt2 = String(body.payload || "");
-              let _a2 = toHex(await hmacSha256(_key, _alt2));
-              if(_norm === _a2 || _sig.indexOf(_a2) !== -1) _okSig = true;
-            }
           }catch(e){}
           if(!_okSig) return json({ok:false, error:"bad tonads signature"}, 401);
         }
-        let _proj = String(body.project_id || body.projectId || body.project || body.p || "");
+        // --- projectId: верхний уровень, не внутри task_finish ---
+        let _proj = String(body.projectId || body.project_id || body.project || body.p || (_taskFinish && _taskFinish.projectId) || "");
         if(_proj && _proj !== TONADS_PROJECT && _proj !== ("p"+TONADS_PROJECT)){
           return json({ok:false, error:"bad project_id"}, 403);
         }
-        let _eventId = String(body.event_id || body.eventId || body.id || body.delivery_id || body.eventID || request.headers.get("x-tonads-event-id") || "");
-        let _payload = String(body.payload || (body.data && body.data.payload) || body.startapp || body.start_param || body.startParam || "");
+        // --- eventId: верхний уровень, camelCase ---
+        let _eventId = String(body.eventId || body.event_id || body.eventID || body.id || body.delivery_id || request.headers.get("x-tonads-event-id") || "");
+        // --- tgId + payload: внутри task_finish ---
+        let _tgId = "";
+        let _payload = "";
+        if(_taskFinish && typeof _taskFinish === "object"){
+          _tgId = String(_taskFinish.tgId || _taskFinish.tg_id || _taskFinish.telegram_id || _taskFinish.telegramId || "");
+          _payload = String(_taskFinish.payload || _taskFinish.Payload || "");
+        }
+        if(!_payload) _payload = String(body.payload || (body.data && body.data.payload) || body.startapp || body.start_param || body.startParam || "");
+        if(!_tgId) _tgId = String(body.tgId || body.tg_id || body.telegram_id || "");
+        // --- Check: пробный task_finish с Telegram ID владельца, payload пустой/test ---
         if(!_payload || _payload === "test" || _payload === "check" || _payload === "ping"){
           return json({ok:true, check:"ok", title:"RZN WALLS — проверка", text:"Подключение работает", link: TONADS_LINK});
         }
+        // payload = "123456_daily" / "123456_rename" / "123456_glow_JADE" / "123456" (без вида = daily) / "user-42" (старый пример, не наш)
         let _parts = _payload.split("_");
         let _tid = String(_parts[0] || "").trim();
         let _kind = String(_parts[1] || "").trim().toLowerCase();
         let _glowColor = String(_parts[2] || "").trim().toUpperCase();
+        // если payload без вида (просто Telegram ID) — считаем daily, tgId как подстраховка
+        if(!_kind){
+          if(/^\d+$/.test(_tid)) _kind = "daily";
+          else if(/^\d+$/.test(_tgId)){ _tid = _tgId; _kind = "daily"; }
+        }
+        // если в payload не цифры, а в tgId цифры — берём tgId (TONAds всегда шлёт tgId)
+        if(!/^\d+$/.test(_tid) && /^\d+$/.test(_tgId)) _tid = _tgId;
         if(!/^\d+$/.test(_tid) || ["daily","rename","glow"].indexOf(_kind) === -1){
-          return json({ok:false, error:"bad payload", payload:_payload}, 400);
+          return json({ok:false, error:"bad payload", payload:_payload, tgId:_tgId}, 400);
         }
         if(!SUPABASE_URL || !SUPABASE_SERVICE_KEY) return json({ok:false, error:"SUPABASE not set"}, 500);
         if(_eventId){
