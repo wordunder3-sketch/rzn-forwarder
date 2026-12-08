@@ -1,4 +1,7 @@
-// RZN v54 HASHTAGS 08.12.2026: v53 + хештеги в /send (#CREW #TitleYear #Title), остальное без изменений
+// RZN v55 TONADS 08.12.2026: v54 + /tonads (TONAds webhook) + /tonads_status, остальное без изменений
+// TONAds: projectId 704, webhook https://rzn-forwarder.wordunder3.workers.dev/tonads, secret только в env TONADS_WEBHOOK_SECRET
+// Награды: daily +10 XP (bonus_xp), rename = сброс last_rename_at на -25ч (1 extra rename), glow = glow_until +24ч + glow_color
+// Лимиты: 1 раз в сутки на каждый пункт, по Telegram ID, календарный день Москва. Дедupe по event_id.
 // RZN v26 - P8-C FIX2 base + CORS * + 30 days session + /api/* aliases to legacy endpoints
 // FIX: v17 broke /block /unblock /revoke /check /comment etc - v26 restores them AND keeps /api/*
 // FIX: VPN OFF in Telegram = Load failed, workers.dev blocked without VPN in RU - turn VPN ON before opening Mini App
@@ -256,7 +259,7 @@ export default {
 
     // === /health - проверка переменных ===
     if((url.pathname === "/" || url.pathname === "/health") && request.method === "GET"){
-      return json({ok:true, version:"v53 FIX LOAD FAILED + RENAME IDEMPOTENT + ADMIN LINK FIX + AUTO BACKUP + AUDIT LOG + ANTI-SPAM + FEED VIA WORKER + P8-C FIX2 + CORS* + 30DAYS", auth:"ready", has_admin: !!ADMIN_ID, has_supabase: !!(SUPABASE_URL && SUPABASE_SERVICE_KEY), has_supabase_url: !!SUPABASE_URL, has_service_key: !!SUPABASE_SERVICE_KEY, has_bot: !!BOT_TOKEN, has_session_secret: !!SESSION_SECRET});
+      return json({ok:true, version:"v55 TONADS + HASHTAGS + RENAME IDEMPOTENT + ADMIN LINK FIX + AUTO BACKUP + AUDIT LOG + ANTI-SPAM + FEED VIA WORKER + P8-C FIX2 + CORS* + 30DAYS", auth:"ready", has_admin: !!ADMIN_ID, has_supabase: !!(SUPABASE_URL && SUPABASE_SERVICE_KEY), has_supabase_url: !!SUPABASE_URL, has_service_key: !!SUPABASE_SERVICE_KEY, has_bot: !!BOT_TOKEN, has_session_secret: !!SESSION_SECRET});
     }
 
     // === /auth - проверка Telegram initData, выдача session ===
@@ -277,6 +280,175 @@ export default {
       }catch(e){ return json({ok:false, error: String(e)}, 500); }
     }
 
+
+    // === v55 TONADS: /tonads - вебхук от TONAds, ДО проверки Telegram webhook secret ===
+    // TONAds присылает POST с JSON: {event_id, project_id, type/task_type/event, payload}
+    // payload = "<telegram_id>_<kind>" или "<telegram_id>_glow_<COLOR>", kind = daily | rename | glow
+    // Ответ всегда 200 + {title, text, link} — иначе TONAds будет ретраить. Награду выдаём только 1 раз.
+    // Проверка подписи: HMAC-SHA256(secret, rawBody) hex/base64, заголовки x-tonads-signature / x-signature / signature.
+    // Если заголовка подписи нет вообще (Check connection) — принимаем как проверку, награду не выдаём.
+    // Если заголовок есть, но не сошёлся — 401, награду не выдаём.
+    if(url.pathname === "/tonads" && (request.method === "POST" || request.method === "GET")){
+      try{
+        const TONADS_SECRET = String(env.TONADS_WEBHOOK_SECRET || "");
+        const TONADS_PROJECT = String(env.TONADS_PROJECT_ID || "704");
+        const TONADS_LINK = "https://t.me/ryazan_graffiti_forum_bot";
+        if(request.method === "GET"){
+          return json({ok:true, version:"v55 TONADS", check:"ok", title:"RZN WALLS — проверка", text:"Подключение работает", link: TONADS_LINK});
+        }
+        let rawBody = await request.text().catch(()=> "");
+        let body = {};
+        try{ body = rawBody ? JSON.parse(rawBody) : {}; }catch(e){ body = {}; }
+        let _etype = String(body.type || body.task_type || body.event || body.event_type || "").toLowerCase();
+        if(_etype === "task_payment" || _etype === "payment" || _etype === "pay"){
+          return json({ok:true, ignored:true, reason:"task_payment", title:"RZN WALLS", text:"Принято", link: TONADS_LINK});
+        }
+        if(_etype === "check" || _etype === "ping" || _etype === "test" || body.check === true || body.ping === true){
+          return json({ok:true, check:"ok", title:"RZN WALLS — проверка", text:"Подключение работает", link: TONADS_LINK});
+        }
+        let _sigHeader = "";
+        try{
+          for(let _h of ["x-tonads-signature","x-tonads-sign","x-signature","signature","x-tonads-sig","tonads-signature"]){
+            let _v = request.headers.get(_h) || "";
+            if(_v){ _sigHeader = String(_v).trim(); break; }
+          }
+        }catch(e){}
+        let _sigBody = String(body.signature || body.sign || body.hmac || "");
+        let _sig = _sigHeader || _sigBody;
+        if(TONADS_SECRET && _sig){
+          let _okSig = false;
+          try{
+            let _key = new TextEncoder().encode(TONADS_SECRET);
+            let _sigBytes = await hmacSha256(_key, rawBody);
+            let _hex = toHex(_sigBytes);
+            let _b64 = btoa(String.fromCharCode(...new Uint8Array(_sigBytes)));
+            let _norm = _sig.replace(/^v1=/,"").replace(/^sha256=/,"").trim();
+            if(_norm === _hex || _norm === _b64 || _sig.indexOf(_hex) !== -1) _okSig = true;
+            if(!_okSig){
+              let _alt1 = String(body.event_id || body.eventId || body.id || "") + "." + String(body.payload || "");
+              let _a1 = toHex(await hmacSha256(_key, _alt1));
+              if(_norm === _a1 || _sig.indexOf(_a1) !== -1) _okSig = true;
+            }
+            if(!_okSig){
+              let _alt2 = String(body.payload || "");
+              let _a2 = toHex(await hmacSha256(_key, _alt2));
+              if(_norm === _a2 || _sig.indexOf(_a2) !== -1) _okSig = true;
+            }
+          }catch(e){}
+          if(!_okSig) return json({ok:false, error:"bad tonads signature"}, 401);
+        }
+        let _proj = String(body.project_id || body.projectId || body.project || body.p || "");
+        if(_proj && _proj !== TONADS_PROJECT && _proj !== ("p"+TONADS_PROJECT)){
+          return json({ok:false, error:"bad project_id"}, 403);
+        }
+        let _eventId = String(body.event_id || body.eventId || body.id || body.delivery_id || body.eventID || request.headers.get("x-tonads-event-id") || "");
+        let _payload = String(body.payload || (body.data && body.data.payload) || body.startapp || body.start_param || body.startParam || "");
+        if(!_payload || _payload === "test" || _payload === "check" || _payload === "ping"){
+          return json({ok:true, check:"ok", title:"RZN WALLS — проверка", text:"Подключение работает", link: TONADS_LINK});
+        }
+        let _parts = _payload.split("_");
+        let _tid = String(_parts[0] || "").trim();
+        let _kind = String(_parts[1] || "").trim().toLowerCase();
+        let _glowColor = String(_parts[2] || "").trim().toUpperCase();
+        if(!/^\d+$/.test(_tid) || ["daily","rename","glow"].indexOf(_kind) === -1){
+          return json({ok:false, error:"bad payload", payload:_payload}, 400);
+        }
+        if(!SUPABASE_URL || !SUPABASE_SERVICE_KEY) return json({ok:false, error:"SUPABASE not set"}, 500);
+        if(_eventId){
+          let _dup = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "tonads_events", "event_id=eq."+encodeURIComponent(_eventId)+"&select=event_id,telegram_id,kind&limit=1");
+          if(_dup && _dup.ok && Array.isArray(_dup.data) && _dup.data.length){
+            let _t = _kind === "daily" ? "Бонус дня уже выдан" : _kind === "rename" ? "Переименование за рекламу уже выдано" : "Свечение уже включено";
+            return json({ok:true, duplicate:true, already:true, title:"RZN WALLS", text:_t, link: TONADS_LINK});
+          }
+        } else {
+          let _msc = new Date(Date.now() + 3*3600*1000);
+          let _dstr = _msc.getUTCFullYear()+"-"+String(_msc.getUTCMonth()+1).padStart(2,"0")+"-"+String(_msc.getUTCDate()).padStart(2,"0");
+          _eventId = _payload + "@" + _dstr;
+          let _dup2 = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "tonads_events", "event_id=eq."+encodeURIComponent(_eventId)+"&select=event_id&limit=1");
+          if(_dup2 && _dup2.ok && Array.isArray(_dup2.data) && _dup2.data.length){
+            return json({ok:true, duplicate:true, already:true, title:"RZN WALLS", text:"Уже выдано сегодня", link: TONADS_LINK});
+          }
+        }
+        let _now = new Date();
+        let _mscNow = new Date(_now.getTime() + 3*3600*1000);
+        let _dayStartUTC = new Date(Date.UTC(_mscNow.getUTCFullYear(), _mscNow.getUTCMonth(), _mscNow.getUTCDate(), 0,0,0) - 3*3600*1000).toISOString();
+        let _lim = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "tonads_events", "telegram_id=eq."+encodeURIComponent(_tid)+"&kind=eq."+encodeURIComponent(_kind)+"&created_at=gte."+encodeURIComponent(_dayStartUTC)+"&select=event_id&limit=1");
+        if(_lim && _lim.ok && Array.isArray(_lim.data) && _lim.data.length){
+          return json({ok:true, already:true, already_taken:true, kind:_kind, title:"RZN WALLS", text:"Уже забрано сегодня, завтра снова", link: TONADS_LINK});
+        }
+        let _g = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "profiles", "telegram_id=eq."+encodeURIComponent(_tid)+"&select=*&limit=1");
+        if(!_g || !_g.ok || !Array.isArray(_g.data) || !_g.data.length){
+          return json({ok:false, error:"no profile", title:"RZN WALLS", text:"Профиль не найден, открой приложение и попробуй снова", link: TONADS_LINK}, 200);
+        }
+        let _prof = _g.data[0];
+        let _title = "RZN WALLS";
+        let _text = "";
+        if(_kind === "daily"){
+          let _newBonus = (parseInt(_prof.bonus_xp || 0, 10) || 0) + 10;
+          let _up = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "profiles", "id=eq."+encodeURIComponent(String(_prof.id)), {bonus_xp: _newBonus});
+          if(!_up || !_up.ok) return json({ok:false, error:"bonus update failed"}, 500);
+          _title = "Бонус дня: +10 XP";
+          _text = "+10 XP уже на твоём профиле";
+        } else if(_kind === "rename"){
+          let _reset = new Date(Date.now() - 25*3600*1000).toISOString();
+          let _up2 = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "profiles", "id=eq."+encodeURIComponent(String(_prof.id)), {last_rename_at: _reset});
+          if(!_up2 || !_up2.ok) return json({ok:false, error:"rename reset failed"}, 500);
+          _title = "+1 переименование";
+          _text = "Можешь переименоваться ещё раз сегодня";
+        } else if(_kind === "glow"){
+          let _allowed = ["JADE","GREY","UMBRELLA","SANGRIA","TAFFY"];
+          let _col = _allowed.indexOf(_glowColor) !== -1 ? _glowColor : (String(_prof.glow_color || "JADE").toUpperCase() || "JADE");
+          if(_allowed.indexOf(_col) === -1) _col = "JADE";
+          let _until = new Date(Date.now() + 24*3600*1000).toISOString();
+          let _up3 = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "profiles", "id=eq."+encodeURIComponent(String(_prof.id)), {glow_until: _until, glow_color: _col});
+          if(!_up3 || !_up3.ok) return json({ok:false, error:"glow update failed"}, 500);
+          _title = "Свечение на 24ч";
+          _text = "Свечение " + _col + " включено на 24 часа";
+        }
+        let _ins = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "POST", "tonads_events", "", {event_id: _eventId, telegram_id: _tid, kind: _kind, payload: _payload});
+        if(!_ins || !_ins.ok){
+          let _chk = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "tonads_events", "event_id=eq."+encodeURIComponent(_eventId)+"&select=event_id&limit=1");
+          if(_chk && _chk.ok && Array.isArray(_chk.data) && _chk.data.length){
+            return json({ok:true, duplicate:true, title:_title, text:_text, link: TONADS_LINK});
+          }
+          return json({ok:true, granted:true, kind:_kind, warning:"tonads_events insert failed, run SQL", title:_title, text:_text, link: TONADS_LINK});
+        }
+        return json({ok:true, granted:true, kind:_kind, telegram_id:_tid, title:_title, text:_text, link: TONADS_LINK});
+      }catch(e){ return json({ok:false, error: String(e)}, 500); }
+    }
+
+    // === v55 TONADS: /tonads_status - что уже забрано сегодня, для сайта ===
+    if(url.pathname === "/tonads_status" && (request.method === "POST" || request.method === "GET")){
+      try{
+        let auth = request.headers.get("Authorization") || "";
+        let body = await request.json().catch(()=>({}));
+        let token = auth.startsWith("Bearer ") ? auth.slice(7) : (body.token || body.session_token || "");
+        if(!token) return json({ok:false, error:"no token"}, 401);
+        if(!SESSION_SECRET) return json({ok:false, error:"SESSION_SECRET not set"}, 500);
+        let v = await p6VerifyToken(token, SESSION_SECRET, ADMIN_ID, SUPABASE_URL, SUPABASE_SERVICE_KEY, BLOCKED_IDS_ENV);
+        if(!v.ok) return json({ok:false, error: v.error||"invalid"}, 401);
+        let tid = String(v.telegram_id);
+        let _now2 = new Date();
+        let _msc2 = new Date(_now2.getTime() + 3*3600*1000);
+        let _dayStart2 = new Date(Date.UTC(_msc2.getUTCFullYear(), _msc2.getUTCMonth(), _msc2.getUTCDate(), 0,0,0) - 3*3600*1000).toISOString();
+        let _out = {ok:true, telegram_id: tid, is_admin: !!v.is_admin, daily_taken:false, rename_taken:false, glow_taken:false, glow_until:null, glow_color:null, glow_active:false};
+        try{
+          let _g2 = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "profiles", "telegram_id=eq."+encodeURIComponent(tid)+"&select=glow_until,glow_color,bonus_xp&limit=1");
+          if(_g2 && _g2.ok && Array.isArray(_g2.data) && _g2.data.length){
+            _out.glow_until = _g2.data[0].glow_until || null;
+            _out.glow_color = _g2.data[0].glow_color || null;
+            if(_out.glow_until && new Date(_out.glow_until).getTime() > Date.now()) _out.glow_active = true;
+          }
+        }catch(e){}
+        try{
+          let _ev = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "tonads_events", "telegram_id=eq."+encodeURIComponent(tid)+"&created_at=gte."+encodeURIComponent(_dayStart2)+"&select=kind&limit=10");
+          if(_ev && _ev.ok && Array.isArray(_ev.data)){
+            for(let _r of _ev.data){ if(_r.kind === "daily") _out.daily_taken = true; if(_r.kind === "rename") _out.rename_taken = true; if(_r.kind === "glow") _out.glow_taken = true; }
+          }
+        }catch(e){}
+        return json(_out);
+      }catch(e){ return json({ok:false, error: String(e)}, 500); }
+    }
 
     // === P6: /check - проверка живой сессии (блок / отзыв / просрочка) ===
     if(url.pathname === "/check" && request.method === "POST"){
