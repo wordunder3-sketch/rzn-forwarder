@@ -1,3 +1,4 @@
+// RZN v54 HASHTAGS 08.12.2026: v53 + хештеги в /send (#CREW #TitleYear #Title), остальное без изменений
 // RZN v26 - P8-C FIX2 base + CORS * + 30 days session + /api/* aliases to legacy endpoints
 // FIX: v17 broke /block /unblock /revoke /check /comment etc - v26 restores them AND keeps /api/*
 // FIX: VPN OFF in Telegram = Load failed, workers.dev blocked without VPN in RU - turn VPN ON before opening Mini App
@@ -1094,7 +1095,27 @@ export default {
         let photo = body.photo || body.imgUrl || body.image_url || "";
         let comment = rznSanitizeText(body.comment || body.year || "", 1000);
         if(!photo) return json({ok:false, error:"no photo"}, 400);
-        let cap = (crew?`👥 ${crew} `:'') + `🎨 ${title} | ${comment}\n👤 ${author}`;
+        // HASHTAGS FIX 08.12.2026 (v54): хештеги генерируются в воркере — один раз,
+        // и попадают и в канал, и в форум-архив (у обоих одна и та же подпись cap).
+        // Формат как на скринах: #HGK #Rasoe2016 #Rasoe / #JUST #Just2011 #Just
+        //  1) #<CREW>  2) #<Title><Year>  3) #<Title>
+        function cleanTag(s){ return String(s||"").trim().replace(/[^\p{L}\p{N}_]/gu, ""); }
+        function buildHashtags(crew_, title_, comment_){
+          let tags = [];
+          let crewClean = cleanTag(crew_);
+          if(crewClean) tags.push("#" + crewClean);
+          let titleClean = cleanTag(title_);
+          let m = String(comment_||"").match(/(19|20)\d{2}/);
+          let year = m ? m[0] : "";
+          // если год уже есть в конце тега (Rasoe2016) — не дублируем: #Rasoe20162016
+          if(titleClean && year && !titleClean.toLowerCase().endsWith(year.toLowerCase())) tags.push("#" + titleClean + year);
+          if(titleClean) tags.push("#" + titleClean);
+          // дедуп только точных дублей: #JUST и #Just — разные строки, обе оставляем (как на скрине JUST / Just)
+          tags = [...new Set(tags)];
+          return tags.join(" ");
+        }
+        let hashtags = buildHashtags(crew, title, comment);
+        let cap = (crew?`👥 ${crew} `:'') + `🎨 ${title} | ${comment}\n👤 ${author}` + (hashtags ? `\n${hashtags}` : "");
         // helper: sendPhoto с fallback - если Telegram не смог скачать фото по URL, качаем байты в воркере и шлём multipart
         async function sendPhotoTG(chatId, threadId){
           let body0 = {chat_id: chatId, photo: photo, caption: cap};
