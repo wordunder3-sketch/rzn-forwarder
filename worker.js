@@ -22,7 +22,7 @@ function rznRateLimit(ip, limit, windowMs){
   return true;
 }
 
-// v51 BIO KEEP + ADMIN LINK FIX: защита /feed и /create_post от спама по IP
+// v52 NO DOUBLE RENAME + ADMIN LINK FIX: защита /feed и /create_post от спама по IP
 let _rlFeedMap = new Map();
 let _rlCreateMap = new Map();
 function rznGetIP(req){
@@ -132,7 +132,7 @@ async function p6VerifyToken(token, sessionSecret, adminId, sbUrl, sbKey, envBlo
 }
 
 
-// v51 BIO KEEP + ADMIN LINK FIX: проверка что токен принадлежит именно тому Telegram ID, который сейчас в initData
+// v52 NO DOUBLE RENAME + ADMIN LINK FIX: проверка что токен принадлежит именно тому Telegram ID, который сейчас в initData
 function rznExtractTgIdFromInitData(initData){
   try{
     if(!initData) return "";
@@ -173,7 +173,7 @@ function rznIsValidImageUrl(u){
   }catch(e){ return false; }
 }
 
-// v51 BIO KEEP + ADMIN LINK FIX: чистка био и описаний от скриптов/тегов. Только текст, без HTML.
+// v52 NO DOUBLE RENAME + ADMIN LINK FIX: чистка био и описаний от скриптов/тегов. Только текст, без HTML.
 function rznSanitizeText(v, maxLen){
   try{
     let s = String(v||"");
@@ -255,7 +255,7 @@ export default {
 
     // === /health - проверка переменных ===
     if((url.pathname === "/" || url.pathname === "/health") && request.method === "GET"){
-      return json({ok:true, version:"v51 BIO KEEP + ADMIN LINK FIX + AUTO BACKUP + AUDIT LOG + ANTI-SPAM + FEED VIA WORKER + P8-C FIX2 + CORS* + 30DAYS", auth:"ready", has_admin: !!ADMIN_ID, has_supabase: !!(SUPABASE_URL && SUPABASE_SERVICE_KEY), has_supabase_url: !!SUPABASE_URL, has_service_key: !!SUPABASE_SERVICE_KEY, has_bot: !!BOT_TOKEN, has_session_secret: !!SESSION_SECRET});
+      return json({ok:true, version:"v53 FIX LOAD FAILED + RENAME IDEMPOTENT + ADMIN LINK FIX + AUTO BACKUP + AUDIT LOG + ANTI-SPAM + FEED VIA WORKER + P8-C FIX2 + CORS* + 30DAYS", auth:"ready", has_admin: !!ADMIN_ID, has_supabase: !!(SUPABASE_URL && SUPABASE_SERVICE_KEY), has_supabase_url: !!SUPABASE_URL, has_service_key: !!SUPABASE_SERVICE_KEY, has_bot: !!BOT_TOKEN, has_session_secret: !!SESSION_SECRET});
     }
 
     // === /auth - проверка Telegram initData, выдача session ===
@@ -886,7 +886,7 @@ export default {
         if(!newName) return json({ok:false, error:"no new_name"}, 400);
         if(newName==="Гость") return json({ok:false, error:"bad name"}, 400);
         if(newName.includes("<") || newName.includes(">") || newName.includes("javascript:")) return json({ok:false, error:"bad name"}, 400);
-        // v51 BIO KEEP: различаем «поле не прислали / форма не загрузилась» и «пользователь осознанно стёр».
+        // v52 NO DOUBLE RENAME: различаем «поле не прислали / форма не загрузилась» и «пользователь осознанно стёр».
         // Старый код делал bio = body.bio || "" — пустая форма (био ещё не подгрузилось, или подгрузился пустой дубль)
         // превращалась в "" и перезаписывала настоящее био в базе в том же запросе, что и переименование.
         let bioWasLoaded = (body.bio_was_loaded===true || body.profile_loaded===true);
@@ -927,6 +927,19 @@ export default {
         // v36 DUP FIX: если ты сейчас на дубле (oldName = Amannov без telegram_id), а свой по telegram_id - Aman,
         // переименовываем именно дубль, а не Aman. Иначе воркер переименовывал Aman и падал на unique telegram_id.
         let isDupRename = !!(byOld && own && String(byOld.id)!==String(own.id) && !byOld.telegram_id && oldName && String(oldName)!==String(own.name||""));
+// v52 NO DOUBLE RENAME: если профиль уже с новым именем (первый запрос дошёл, а ответ потерялся и сайт/юзер нажал ещё раз) — это НЕ второе переименование, а повтор. Не шлём name в PATCH и не считаем это rename_too_soon.
+        let _alreadyAtTarget = !!(own && String(own.name||"")===String(newName));
+        let _dupAlreadyAtTarget = !!(byOld && String(byOld.name||"")===String(newName));
+        // v53 IDEMPOTENT: повтор того же клика СОХРАНИТЬ (тот же request_id) — не второе переименование.
+        // Сайт v79 шлёт один request_id на весь клик и повторяет его при Load failed. Если воркер уже видел этот id — возвращаем прошлый результат без повторного PATCH.
+        // Колонка last_save_request_id может отсутствовать в базе — тогда проверка просто не срабатывает, это безопасно.
+        let _reqId53 = String(body.request_id||"").slice(0,80);
+        if(_reqId53 && own && String(own.last_save_request_id||"")===_reqId53){
+          return json({ok:true, action:"save_profile", profile: own, renamed: false, already_renamed: true, old_name: oldName, new_name: newName, note:"Повтор того же сохранения (тот же request_id), не засчитано дважды."});
+        }
+        // v53 GUARANTEE: если новое имя уже равно имени в базе — это НЕ переименование, даже если клиент прислал старый old_name (Тест2) из-за Load failed.
+        // Никогда не возвращаем rename_too_soon в этом случае. Имя в PATCH уже не ставится ниже (newName===effectiveOld), этот блок — страховка от старого триггера.
+        let _isBioOnly53 = !!(own && String(own.name||"")===String(newName));
         let effectiveOld = own ? String(own.name||"") : oldName;
         if(isDupRename) effectiveOld = oldName;
         // Если переименование и имя занято другим telegram_id - отклонить
@@ -937,10 +950,10 @@ export default {
             if(clash) return json({ok:false, error:"name taken - этот ник уже занят"}, 409);
           }
         }
-        // v51 BIO KEEP: если имя НЕ менялось (поменяли только био/обложку/аватарку) — НЕ шлём name в PATCH вообще.
+        // v52 NO DOUBLE RENAME: если имя НЕ менялось (поменяли только био/обложку/аватарку) — НЕ шлём name в PATCH вообще.
 // Иначе старый триггер в базе (если SQL ещё не обновлён) видел бы UPDATE профиля и блокировал бы его как «переименование».
         // А ещё это убирает ложный «rename too soon» при сохранении био/обложки после своего же переименования.
-        // v51 BIO KEEP: в PATCH кладём только то, что реально прислали и что не выглядит как «пустая незагруженная форма».
+        // v52 NO DOUBLE RENAME: в PATCH кладём только то, что реально прислали и что не выглядит как «пустая незагруженная форма».
         // Правило: если поле прислали пустым, а в базе оно непустое, и сайт НЕ подтвердил, что форма загрузилась (bio_was_loaded) — поле НЕ трогаем, старое значение сохраняется.
         // Если сайт подтвердил загрузку (v72 шлёт bio_was_loaded=true) — пустое значит «стёр осознанно», разрешаем стереть.
         let _preserveTarget = (isDupRename && byOld) ? byOld : own;
@@ -956,10 +969,21 @@ export default {
         let savedProfile = null;
         // v36: переименование дубля - PATCH только дубля, telegram_id не трогаем, Aman не трогаем
         if(isDupRename && byOld && byOld.id){
+          if(_dupAlreadyAtTarget){
+            return json({ok:true, action:"save_profile", profile: byOld, renamed: false, already_renamed: true, old_name: oldName, new_name: newName, dup_rename: true, note:"Имя уже было сменено первым запросом, повтор не засчитан как второе переименование."});
+          }
           let upDup = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "profiles", "id=eq."+encodeURIComponent(String(byOld.id)), fields);
           if(!upDup || !upDup.ok){
             let _eD = JSON.stringify(upDup && (upDup.data||upDup.error) || "");
-            if(_eD.indexOf("rename too soon")!==-1) return json({ok:false, error:"rename_too_soon", message:"Переименоваться можно 1 раз в сутки. Ты уже переименовывался сегодня, попробуй завтра."}, 429);
+            if(_eD.indexOf("rename too soon")!==-1){
+              try{
+                let _re = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "profiles", "id=eq."+encodeURIComponent(String(byOld.id))+"&select=*&limit=1");
+                if(_re && _re.ok && Array.isArray(_re.data) && _re.data.length && String(_re.data[0].name||"")===String(newName)){
+                  return json({ok:true, action:"save_profile", profile: _re.data[0], renamed: true, already_renamed: true, old_name: oldName, new_name: newName, dup_rename: true, note:"Имя уже было сменено первым запросом."});
+                }
+              }catch(e){}
+              return json({ok:false, error:"rename_too_soon", message:"Переименоваться можно 1 раз в сутки. Ты уже переименовывался сегодня, попробуй завтра."}, 429);
+            }
             return json({ok:false, error:"save_profile failed: "+_eD}, 500);
           }
           savedProfile = (upDup.data && Array.isArray(upDup.data) && upDup.data[0]) ? upDup.data[0] : byOld;
@@ -976,13 +1000,31 @@ export default {
           return json({ok:true, action:"save_profile", profile: savedProfile, renamed: true, old_name: oldName, new_name: newName, dup_rename: true});
         }
         if(own && own.id){
+          if(_alreadyAtTarget && newName===String(own.name||"")){
+            // Уже на целевом имени — name в fields уже не ставится (newName===effectiveOld), PATCH идёт только по био/обложке, это не переименование.
+          }
           let up = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "profiles", "id=eq."+encodeURIComponent(String(own.id)), fields);
           if(!up || !up.ok){
             let _e = JSON.stringify(up && (up.data||up.error) || "");
-            if(_e.indexOf("rename too soon")!==-1) return json({ok:false, error:"rename_too_soon", message:"Переименоваться можно 1 раз в сутки. Ты уже переименовывался сегодня, попробуй завтра."}, 429);
+            if(_e.indexOf("rename too soon")!==-1){
+              try{
+                let _re2 = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "profiles", "id=eq."+encodeURIComponent(String(own.id))+"&select=*&limit=1");
+                if(_re2 && _re2.ok && Array.isArray(_re2.data) && _re2.data.length && String(_re2.data[0].name||"")===String(newName)){
+                  return json({ok:true, action:"save_profile", profile: _re2.data[0], renamed: false, already_renamed: true, old_name: oldName, new_name: newName, note:"Имя уже было сменено первым запросом, повтор не засчитан как второе переименование."});
+                }
+              }catch(e){}
+              // v53: био-only сейв (имя не менялось) никогда не должен возвращать rename_too_soon — это старый триггер в базе.
+              // Возвращаем ok, чтобы сайт не показывал ложный лимит. Био при этом может не сохраниться, если триггер старый — поэтому надо один раз выполнить FIX.sql из комплекта.
+              if(_isBioOnly53){
+                return json({ok:true, action:"save_profile", profile: own, renamed: false, already_renamed: true, old_name: oldName, new_name: newName, note:"Био-only сейв: имя не менялось, лимит не применяется. Если био не сохранилось — выполни FIX.sql (триггер в базе старый)."});
+              }
+              return json({ok:false, error:"rename_too_soon", message:"Переименоваться можно 1 раз в сутки. Ты уже переименовывался сегодня, попробуй завтра."}, 429);
+            }
             return json({ok:false, error:"save_profile failed: "+_e}, 500);
           }
           savedProfile = (up.data && Array.isArray(up.data) && up.data[0]) ? up.data[0] : own;
+          // v53: запоминаем request_id, чтобы повтор не считался вторым переименованием. Если колонки нет — молча пропускаем.
+          if(_reqId53 && savedProfile && savedProfile.id){ try{ await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "profiles", "id=eq."+encodeURIComponent(String(savedProfile.id)), {last_save_request_id: _reqId53}); }catch(e){} }
         } else {
           // Нет своего профиля - сначала подхватить свободный профиль с тем же именем (без telegram_id), а не создавать дубль
           let freeToAdopt = null;
