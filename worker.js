@@ -1,4 +1,4 @@
-// RZN v87.7 STARS FIX PRE_CHECKOUT TOP 09.12.2026: v55.1 + Stars (glow/boost/title/cover, все 1 ⭐ / 1 час ТЕСТ) + TONAds отложен: v55 + реальный формат TONAds {eventId, projectId, task_finish:{tgId,payload}} + подпись X-TonAds-Signature sha256=, остальное без изменений
+// RZN v87.8 STARS FIX PRE_CHECKOUT TOP 09.12.2026: v55.1 + Stars (glow/boost/title/cover, все 1 ⭐ / 1 час ТЕСТ) + TONAds отложен: v55 + реальный формат TONAds {eventId, projectId, task_finish:{tgId,payload}} + подпись X-TonAds-Signature sha256=, остальное без изменений
 // TONAds: projectId 704, webhook https://rzn-forwarder.wordunder3.workers.dev/tonads, secret только в env TONADS_WEBHOOK_SECRET
 // Награды: daily +10 XP (bonus_xp), rename = сброс last_rename_at на -25ч (1 extra rename), glow = glow_until +24ч + glow_color
 // Лимиты: 1 раз в сутки на каждый пункт, по Telegram ID, календарный день Москва. Дедupe по event_id.
@@ -251,7 +251,7 @@ export default {
         if(WEBHOOK_SECRET) _body.secret_token = WEBHOOK_SECRET;
         const _r = await fetch("https://api.telegram.org/bot"+BOT_TOKEN+"/setWebhook", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(_body)});
         const _j = await _r.json().catch(()=>({ok:false}));
-        return json({ok:true, worker:"v87.7", set_webhook_result: _j, webhook_url_set_to: _hookUrl, with_secret: !!WEBHOOK_SECRET, next_check: "/webhookinfo?x=127"});
+        return json({ok:true, worker:"v87.8", set_webhook_result: _j, webhook_url_set_to: _hookUrl, with_secret: !!WEBHOOK_SECRET, next_check: "/webhookinfo?x=127"});
       }catch(e){ return json({ok:false, error:String(e)}, 500); }
     }
 
@@ -260,7 +260,7 @@ export default {
       try{
         const _r = await fetch("https://api.telegram.org/bot"+BOT_TOKEN+"/getWebhookInfo");
         const _j = await _r.json().catch(()=>({ok:false}));
-        return json({ok:true, worker:"v87.7", webhook_url: _j.result ? _j.result.url : null, pending: _j.result ? _j.result.pending_update_count : null, last_error: _j.result ? (_j.result.last_error_message || null) : null, last_error_date: _j.result ? (_j.result.last_error_date || null) : null, max_connections: _j.result ? _j.result.max_connections : null, raw: _j});
+        return json({ok:true, worker:"v87.8", webhook_url: _j.result ? _j.result.url : null, pending: _j.result ? _j.result.pending_update_count : null, last_error: _j.result ? (_j.result.last_error_message || null) : null, last_error_date: _j.result ? (_j.result.last_error_date || null) : null, max_connections: _j.result ? _j.result.max_connections : null, raw: _j});
       }catch(e){ return json({ok:false, error:String(e)}, 500); }
     }
 
@@ -269,7 +269,7 @@ export default {
       try{
         const _r = await fetch("https://api.telegram.org/bot"+BOT_TOKEN+"/getMe");
         const _j = await _r.json().catch(()=>({ok:false}));
-        return json({ok:true, worker:"v87.7", bot_username: _j.result ? ("@"+_j.result.username) : null, bot_name: _j.result ? _j.result.first_name : null, bot_id: _j.result ? _j.result.id : null, telegram_ok: !!_j.ok, raw: _j});
+        return json({ok:true, worker:"v87.8", bot_username: _j.result ? ("@"+_j.result.username) : null, bot_name: _j.result ? _j.result.first_name : null, bot_id: _j.result ? _j.result.id : null, telegram_ok: !!_j.ok, raw: _j});
       }catch(e){ return json({ok:false, error:String(e)}, 500); }
     }
 
@@ -293,7 +293,7 @@ export default {
       }catch(e){}
     }
     if(url.pathname === "/version" && request.method === "GET"){
-      return json({ok:true, worker:"v87.7", stars_test:true, stars_price:1, stars_duration_hours:1, fix:"pre_checkout at TOP after url, any path"});
+      return json({ok:true, worker:"v87.8", stars_test:true, stars_price:1, stars_duration_hours:1, fix:"pre_checkout at TOP after url, any path"});
     }
 
     // v26 ALIAS: /api/* -> legacy paths so site (legacy) and new code (api) both work
@@ -315,7 +315,7 @@ export default {
 
     // === /health - проверка переменных ===
     if((url.pathname === "/" || url.pathname === "/health") && request.method === "GET"){
-      return json({ok:true, version:"v87.7 STARS FIX PRE_CHECKOUT TOP + HASHTAGS + RENAME IDEMPOTENT + ADMIN LINK FIX + AUTO BACKUP + AUDIT LOG + ANTI-SPAM + FEED VIA WORKER + P8-C FIX2 + CORS* + 30DAYS", auth:"ready", has_admin: !!ADMIN_ID, has_supabase: !!(SUPABASE_URL && SUPABASE_SERVICE_KEY), has_supabase_url: !!SUPABASE_URL, has_service_key: !!SUPABASE_SERVICE_KEY, has_bot: !!BOT_TOKEN, has_session_secret: !!SESSION_SECRET});
+      return json({ok:true, version:"v87.8 STARS FIX PRE_CHECKOUT TOP + HASHTAGS + RENAME IDEMPOTENT + ADMIN LINK FIX + AUTO BACKUP + AUDIT LOG + ANTI-SPAM + FEED VIA WORKER + P8-C FIX2 + CORS* + 30DAYS", auth:"ready", has_admin: !!ADMIN_ID, has_supabase: !!(SUPABASE_URL && SUPABASE_SERVICE_KEY), has_supabase_url: !!SUPABASE_URL, has_service_key: !!SUPABASE_SERVICE_KEY, has_bot: !!BOT_TOKEN, has_session_secret: !!SESSION_SECRET});
     }
 
     // === /auth - проверка Telegram initData, выдача session ===
@@ -426,6 +426,13 @@ export default {
         if(!/^\d+$/.test(_tid) || ["daily","rename","glow"].indexOf(_kind) === -1){
           return json({ok:false, error:"bad payload", payload:_payload, tgId:_tgId}, 400);
         }
+        // === v87.8 TEST: СВЕЧЕНИЕ ТОЛЬКО ЗА ЗВЁЗДЫ ДЛЯ ВСЕХ ===
+        // На время теста отключаем свечение за рекламу для всех, включая админа.
+        // Потом, после теста, админу вернём бесплатно без звёзд (держим в уме).
+        // daily (+10 XP) и rename (+1 переименование) за рекламу остаются как были.
+        if(_kind === "glow"){
+          return json({ok:true, glow_stars_only:true, granted:false, title:"Свечение только за звёзды", text:"Свечение теперь только за 1 звезду в Магазине", link: TONADS_LINK});
+        }
         if(!SUPABASE_URL || !SUPABASE_SERVICE_KEY) return json({ok:false, error:"SUPABASE not set"}, 500);
         if(_eventId){
           let _dup = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "tonads_events", "event_id=eq."+encodeURIComponent(_eventId)+"&select=event_id,telegram_id,kind&limit=1");
@@ -468,7 +475,9 @@ export default {
           if(!_up2 || !_up2.ok) return json({ok:false, error:"rename reset failed"}, 500);
           _title = "+1 переименование";
           _text = "Можешь переименоваться ещё раз сегодня";
-        } else if(_kind === "glow"){
+        } else if(_kind === "glow"){ // v87.8: сюда не доходим, заблокировано выше, оставлено на память
+          return json({ok:true, glow_stars_only:true, granted:false, title:"Свечение только за звёзды", text:"Свечение теперь только за 1 звезду в Магазине", link: TONADS_LINK});
+        } else if(false && _kind === "glow"){
           let _allowed = ["JADE","GREY","UMBRELLA","SANGRIA","TAFFY"];
           let _col = _allowed.indexOf(_glowColor) !== -1 ? _glowColor : (String(_prof.glow_color || "JADE").toUpperCase() || "JADE");
           if(_allowed.indexOf(_col) === -1) _col = "JADE";
@@ -524,7 +533,7 @@ export default {
     }
 
 
-    // === v87.7 STARS FIX PRE_CHECKOUT TOP: /stars_create_invoice + /stars_status ===
+    // === v87.8 STARS FIX PRE_CHECKOUT TOP: /stars_create_invoice + /stars_status ===
     // ТЕСТ: всё 1 ⭐, всё на 1 час. Боевое потом: glow 1⭐/24ч, boost 10⭐/24ч, title 100⭐/30д, cover 20⭐/30д
     // Переключатель: STARS_TEST_MODE = true // v87.1: тест 1⭐/1ч, боевое потом false -> тест, false -> боевое. Цены/длительности только тут.
     const STARS_TEST_MODE = true // v87.1: тест 1⭐/1ч, боевое потом false;
