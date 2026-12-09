@@ -1,4 +1,4 @@
-// RZN v87 STARS TEST 09.12.2026: v55.1 + Stars (glow/boost/title/cover, все 1 ⭐ / 1 час ТЕСТ) + TONAds отложен: v55 + реальный формат TONAds {eventId, projectId, task_finish:{tgId,payload}} + подпись X-TonAds-Signature sha256=, остальное без изменений
+// RZN v87.1 STARS FIX PRE_CHECKOUT 09.12.2026: v55.1 + Stars (glow/boost/title/cover, все 1 ⭐ / 1 час ТЕСТ) + TONAds отложен: v55 + реальный формат TONAds {eventId, projectId, task_finish:{tgId,payload}} + подпись X-TonAds-Signature sha256=, остальное без изменений
 // TONAds: projectId 704, webhook https://rzn-forwarder.wordunder3.workers.dev/tonads, secret только в env TONADS_WEBHOOK_SECRET
 // Награды: daily +10 XP (bonus_xp), rename = сброс last_rename_at на -25ч (1 extra rename), glow = glow_until +24ч + glow_color
 // Лимиты: 1 раз в сутки на каждый пункт, по Telegram ID, календарный день Москва. Дедupe по event_id.
@@ -259,7 +259,7 @@ export default {
 
     // === /health - проверка переменных ===
     if((url.pathname === "/" || url.pathname === "/health") && request.method === "GET"){
-      return json({ok:true, version:"v87 STARS TEST + HASHTAGS + RENAME IDEMPOTENT + ADMIN LINK FIX + AUTO BACKUP + AUDIT LOG + ANTI-SPAM + FEED VIA WORKER + P8-C FIX2 + CORS* + 30DAYS", auth:"ready", has_admin: !!ADMIN_ID, has_supabase: !!(SUPABASE_URL && SUPABASE_SERVICE_KEY), has_supabase_url: !!SUPABASE_URL, has_service_key: !!SUPABASE_SERVICE_KEY, has_bot: !!BOT_TOKEN, has_session_secret: !!SESSION_SECRET});
+      return json({ok:true, version:"v87.1 STARS FIX PRE_CHECKOUT + HASHTAGS + RENAME IDEMPOTENT + ADMIN LINK FIX + AUTO BACKUP + AUDIT LOG + ANTI-SPAM + FEED VIA WORKER + P8-C FIX2 + CORS* + 30DAYS", auth:"ready", has_admin: !!ADMIN_ID, has_supabase: !!(SUPABASE_URL && SUPABASE_SERVICE_KEY), has_supabase_url: !!SUPABASE_URL, has_service_key: !!SUPABASE_SERVICE_KEY, has_bot: !!BOT_TOKEN, has_session_secret: !!SESSION_SECRET});
     }
 
     // === /auth - проверка Telegram initData, выдача session ===
@@ -468,10 +468,10 @@ export default {
     }
 
 
-    // === v87 STARS TEST: /stars_create_invoice + /stars_status ===
+    // === v87.1 STARS FIX PRE_CHECKOUT: /stars_create_invoice + /stars_status ===
     // ТЕСТ: всё 1 ⭐, всё на 1 час. Боевое потом: glow 1⭐/24ч, boost 10⭐/24ч, title 100⭐/30д, cover 20⭐/30д
-    // Переключатель: STARS_TEST_MODE = true -> тест, false -> боевое. Цены/длительности только тут.
-    const STARS_TEST_MODE = true;
+    // Переключатель: STARS_TEST_MODE = true // v87.1: тест 1⭐/1ч, боевое потом false -> тест, false -> боевое. Цены/длительности только тут.
+    const STARS_TEST_MODE = true // v87.1: тест 1⭐/1ч, боевое потом false;
     function starsCfg(_prod){
       if(STARS_TEST_MODE) return {price:1, durationMs: 1*3600*1000};
       if(_prod === "glow") return {price:1, durationMs: 24*3600*1000};
@@ -1473,16 +1473,19 @@ export default {
       return new Response("v18 P6 FINAL ok - /auth /check /block ready", {status:200});
     }
 
-    // FIX_SECURITY: если задан TELEGRAM_WEBHOOK_SECRET - принимаем вебхук только с этим заголовком от Telegram
-    if(WEBHOOK_SECRET){
-      let _h = request.headers.get("X-Telegram-Bot-Api-Secret-Token") || "";
-      if(_h !== WEBHOOK_SECRET) return new Response("forbidden", {status:403});
-    }
+    // === v87.1 FIX: pre_checkout отвечаем ВСЕГДА, до проверки секрета ===
+    // Иначе Телеграм не получает подтверждение и сам пишет "Оплата отменена", сколько ни пробуй.
+    // Секрет проверяем только для остальных апдейтов, а pre_checkout — сразу ok.
     try{
       const update = await request.json();
       if(update.pre_checkout_query){
-        await api("answerPreCheckoutQuery", {pre_checkout_query_id: update.pre_checkout_query.id, ok:true});
+        try{ await api("answerPreCheckoutQuery", {pre_checkout_query_id: update.pre_checkout_query.id, ok:true}); }catch(e){}
         return new Response("ok", {status:200});
+      }
+      // FIX_SECURITY: секрет только для не-pre_checkout апдейтов
+      if(WEBHOOK_SECRET){
+        let _h = request.headers.get("X-Telegram-Bot-Api-Secret-Token") || "";
+        if(_h !== WEBHOOK_SECRET) return new Response("forbidden", {status:403});
       }
       if(update.callback_query){
         const cb = update.callback_query;
