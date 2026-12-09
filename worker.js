@@ -1,4 +1,4 @@
-// RZN v87.6 STARS FIX PRE_CHECKOUT TOP 09.12.2026: v55.1 + Stars (glow/boost/title/cover, все 1 ⭐ / 1 час ТЕСТ) + TONAds отложен: v55 + реальный формат TONAds {eventId, projectId, task_finish:{tgId,payload}} + подпись X-TonAds-Signature sha256=, остальное без изменений
+// RZN v87.7 STARS FIX PRE_CHECKOUT TOP 09.12.2026: v55.1 + Stars (glow/boost/title/cover, все 1 ⭐ / 1 час ТЕСТ) + TONAds отложен: v55 + реальный формат TONAds {eventId, projectId, task_finish:{tgId,payload}} + подпись X-TonAds-Signature sha256=, остальное без изменений
 // TONAds: projectId 704, webhook https://rzn-forwarder.wordunder3.workers.dev/tonads, secret только в env TONADS_WEBHOOK_SECRET
 // Награды: daily +10 XP (bonus_xp), rename = сброс last_rename_at на -25ч (1 extra rename), glow = glow_until +24ч + glow_color
 // Лимиты: 1 раз в сутки на каждый пункт, по Telegram ID, календарный день Москва. Дедupe по event_id.
@@ -240,12 +240,27 @@ export default {
     if(request.method === "OPTIONS") return new Response(null, {status:204, headers:{"Access-Control-Allow-Origin":"*", "Access-Control-Allow-Methods":"POST, GET, OPTIONS", "Access-Control-Allow-Headers":"Content-Type, Authorization", "Access-Control-Max-Age":"86400"}});
 
     const url = new URL(request.url);
+    // === v87.7: /set_webhook — поставить вебхук на этот воркер ===
+    // webhook_url был пустой, поэтому pre_checkout никуда не приходил и оплата отменялась.
+    // Открытие этой ссылки в браузере ставит вебхук на https://rzn-forwarder.wordunder3.workers.dev/
+    // Секрет берем из env WEBHOOK_SECRET, чтобы successful_payment проходил проверку секрета.
+    if(url.pathname === "/set_webhook" && request.method === "GET"){
+      try{
+        const _hookUrl = "https://rzn-forwarder.wordunder3.workers.dev/";
+        const _body = {url: _hookUrl, allowed_updates: ["message","callback_query","pre_checkout_query"]};
+        if(WEBHOOK_SECRET) _body.secret_token = WEBHOOK_SECRET;
+        const _r = await fetch("https://api.telegram.org/bot"+BOT_TOKEN+"/setWebhook", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(_body)});
+        const _j = await _r.json().catch(()=>({ok:false}));
+        return json({ok:true, worker:"v87.7", set_webhook_result: _j, webhook_url_set_to: _hookUrl, with_secret: !!WEBHOOK_SECRET, next_check: "/webhookinfo?x=127"});
+      }catch(e){ return json({ok:false, error:String(e)}, 500); }
+    }
+
     // === v87.6: /webhookinfo — куда Telegram шлет pre_checkout ===
     if(url.pathname === "/webhookinfo" && request.method === "GET"){
       try{
         const _r = await fetch("https://api.telegram.org/bot"+BOT_TOKEN+"/getWebhookInfo");
         const _j = await _r.json().catch(()=>({ok:false}));
-        return json({ok:true, worker:"v87.6", webhook_url: _j.result ? _j.result.url : null, pending: _j.result ? _j.result.pending_update_count : null, last_error: _j.result ? (_j.result.last_error_message || null) : null, last_error_date: _j.result ? (_j.result.last_error_date || null) : null, max_connections: _j.result ? _j.result.max_connections : null, raw: _j});
+        return json({ok:true, worker:"v87.7", webhook_url: _j.result ? _j.result.url : null, pending: _j.result ? _j.result.pending_update_count : null, last_error: _j.result ? (_j.result.last_error_message || null) : null, last_error_date: _j.result ? (_j.result.last_error_date || null) : null, max_connections: _j.result ? _j.result.max_connections : null, raw: _j});
       }catch(e){ return json({ok:false, error:String(e)}, 500); }
     }
 
@@ -254,7 +269,7 @@ export default {
       try{
         const _r = await fetch("https://api.telegram.org/bot"+BOT_TOKEN+"/getMe");
         const _j = await _r.json().catch(()=>({ok:false}));
-        return json({ok:true, worker:"v87.6", bot_username: _j.result ? ("@"+_j.result.username) : null, bot_name: _j.result ? _j.result.first_name : null, bot_id: _j.result ? _j.result.id : null, telegram_ok: !!_j.ok, raw: _j});
+        return json({ok:true, worker:"v87.7", bot_username: _j.result ? ("@"+_j.result.username) : null, bot_name: _j.result ? _j.result.first_name : null, bot_id: _j.result ? _j.result.id : null, telegram_ok: !!_j.ok, raw: _j});
       }catch(e){ return json({ok:false, error:String(e)}, 500); }
     }
 
@@ -278,7 +293,7 @@ export default {
       }catch(e){}
     }
     if(url.pathname === "/version" && request.method === "GET"){
-      return json({ok:true, worker:"v87.6", stars_test:true, stars_price:1, stars_duration_hours:1, fix:"pre_checkout at TOP after url, any path"});
+      return json({ok:true, worker:"v87.7", stars_test:true, stars_price:1, stars_duration_hours:1, fix:"pre_checkout at TOP after url, any path"});
     }
 
     // v26 ALIAS: /api/* -> legacy paths so site (legacy) and new code (api) both work
@@ -300,7 +315,7 @@ export default {
 
     // === /health - проверка переменных ===
     if((url.pathname === "/" || url.pathname === "/health") && request.method === "GET"){
-      return json({ok:true, version:"v87.6 STARS FIX PRE_CHECKOUT TOP + HASHTAGS + RENAME IDEMPOTENT + ADMIN LINK FIX + AUTO BACKUP + AUDIT LOG + ANTI-SPAM + FEED VIA WORKER + P8-C FIX2 + CORS* + 30DAYS", auth:"ready", has_admin: !!ADMIN_ID, has_supabase: !!(SUPABASE_URL && SUPABASE_SERVICE_KEY), has_supabase_url: !!SUPABASE_URL, has_service_key: !!SUPABASE_SERVICE_KEY, has_bot: !!BOT_TOKEN, has_session_secret: !!SESSION_SECRET});
+      return json({ok:true, version:"v87.7 STARS FIX PRE_CHECKOUT TOP + HASHTAGS + RENAME IDEMPOTENT + ADMIN LINK FIX + AUTO BACKUP + AUDIT LOG + ANTI-SPAM + FEED VIA WORKER + P8-C FIX2 + CORS* + 30DAYS", auth:"ready", has_admin: !!ADMIN_ID, has_supabase: !!(SUPABASE_URL && SUPABASE_SERVICE_KEY), has_supabase_url: !!SUPABASE_URL, has_service_key: !!SUPABASE_SERVICE_KEY, has_bot: !!BOT_TOKEN, has_session_secret: !!SESSION_SECRET});
     }
 
     // === /auth - проверка Telegram initData, выдача session ===
@@ -509,7 +524,7 @@ export default {
     }
 
 
-    // === v87.6 STARS FIX PRE_CHECKOUT TOP: /stars_create_invoice + /stars_status ===
+    // === v87.7 STARS FIX PRE_CHECKOUT TOP: /stars_create_invoice + /stars_status ===
     // ТЕСТ: всё 1 ⭐, всё на 1 час. Боевое потом: glow 1⭐/24ч, boost 10⭐/24ч, title 100⭐/30д, cover 20⭐/30д
     // Переключатель: STARS_TEST_MODE = true // v87.1: тест 1⭐/1ч, боевое потом false -> тест, false -> боевое. Цены/длительности только тут.
     const STARS_TEST_MODE = true // v87.1: тест 1⭐/1ч, боевое потом false;
