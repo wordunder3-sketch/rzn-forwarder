@@ -315,7 +315,7 @@ export default {
 
     // === /health - проверка переменных ===
     if((url.pathname === "/" || url.pathname === "/health") && request.method === "GET"){
-      return json({ok:true, version:"v87.8 STARS FIX PRE_CHECKOUT TOP + HASHTAGS + RENAME IDEMPOTENT + ADMIN LINK FIX + AUTO BACKUP + AUDIT LOG + ANTI-SPAM + FEED VIA WORKER + P8-C FIX2 + CORS* + 30DAYS", auth:"ready", has_admin: !!ADMIN_ID, has_supabase: !!(SUPABASE_URL && SUPABASE_SERVICE_KEY), has_supabase_url: !!SUPABASE_URL, has_service_key: !!SUPABASE_SERVICE_KEY, has_bot: !!BOT_TOKEN, has_session_secret: !!SESSION_SECRET});
+      return json({ok:true, version:"v87.9 AVATAR EFFECT STEP2 + STARS FIX PRE_CHECKOUT TOP + HASHTAGS + RENAME IDEMPOTENT + ADMIN LINK FIX + AUTO BACKUP + AUDIT LOG + ANTI-SPAM + FEED VIA WORKER + P8-C FIX2 + CORS* + 30DAYS", auth:"ready", has_admin: !!ADMIN_ID, has_supabase: !!(SUPABASE_URL && SUPABASE_SERVICE_KEY), has_supabase_url: !!SUPABASE_URL, has_service_key: !!SUPABASE_SERVICE_KEY, has_bot: !!BOT_TOKEN, has_session_secret: !!SESSION_SECRET});
     }
 
     // === /auth - проверка Telegram initData, выдача session ===
@@ -1222,6 +1222,56 @@ export default {
         return json({ok:true, action:"create_post", post: row, approved: approved});
       }catch(e){ return json({ok:false, error: String(e)}, 500); }
     }
+    // === v106 STEP 2: /save_avatar_effect — только эффект авы, БЕЗ переименования, БЕЗ триггера rename ===
+    if(url.pathname === "/save_avatar_effect" && request.method === "POST"){
+      try{
+        let auth = request.headers.get("Authorization") || "";
+        let token = auth.startsWith("Bearer ") ? auth.slice(7) : "";
+        let v = await p6VerifyToken(token, SESSION_SECRET, ADMIN_ID, SUPABASE_URL, SUPABASE_SERVICE_KEY, BLOCKED_IDS_ENV);
+        if(!v.ok) return json({ok:false, error: v.error||"invalid", blocked: !!v.blocked, revoked: !!v.revoked}, 401);
+        if(!SUPABASE_URL || !SUPABASE_SERVICE_KEY) return json({ok:false, error:"SUPABASE_URL / SERVICE_ROLE_KEY not set"}, 500);
+        let body = await request.json().catch(()=>({}));
+        let _rawEff = body.avatar_effect;
+        if(typeof _rawEff === "string"){ try{ _rawEff = JSON.parse(_rawEff); }catch(e){ _rawEff = null; } }
+        if(!_rawEff || typeof _rawEff !== "object" || Array.isArray(_rawEff)) return json({ok:false, error:"no avatar_effect"}, 400);
+        let _modes = ["none","grid","grid-glare","manual"];
+        let _moves = ["sway","circle","y","x","diagonal","pulse","rotate"];
+        let _glares = ["stripe","flash","diagonal"];
+        let _hex = /^#[0-9A-Fa-f]{6}$/;
+        let _eff = {};
+        _eff.mode = _modes.includes(String(_rawEff.mode||"")) ? String(_rawEff.mode) : "none";
+        _eff.movement = !!_rawEff.movement;
+        _eff.movementType = _moves.includes(String(_rawEff.movementType||"")) ? String(_rawEff.movementType) : "sway";
+        _eff.glareOn = !!_rawEff.glareOn;
+        _eff.glareType = _glares.includes(String(_rawEff.glareType||"")) ? String(_rawEff.glareType) : "diagonal";
+        _eff.glowOn = !!_rawEff.glowOn;
+        _eff.glowColor = _hex.test(String(_rawEff.glowColor||"")) ? String(_rawEff.glowColor) : "#8A00FF";
+        let _drawing = null;
+        // v106 FIX: ключ есть в body (даже null) = осознанно стереть рисунок. Ключа нет = не трогаем рисунок в базе.
+        let _drawingProvided = ('avatar_drawing' in body);
+        if(_drawingProvided){
+          let _d = body.avatar_drawing;
+          if(_d === null || _d === "") _drawing = null;
+          else if(typeof _d === "string" && _d.startsWith("data:image/png;base64,") && _d.length <= 300000) _drawing = _d;
+          else if(typeof _rawEff.drawing === "string" && _rawEff.drawing.startsWith("data:image/png;base64,") && _rawEff.drawing.length <= 300000) _drawing = _rawEff.drawing;
+          else _drawing = null;
+        } else if(typeof _rawEff.drawing === "string" && _rawEff.drawing.startsWith("data:image/png;base64,") && _rawEff.drawing.length <= 300000){
+          _drawing = _rawEff.drawing; _drawingProvided = true;
+        }
+        let _fields = {avatar_effect: _eff};
+        if(_drawingProvided) _fields.avatar_drawing = _drawing;
+        let up = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "profiles", "telegram_id=eq."+encodeURIComponent(String(v.telegram_id)), _fields);
+        if(!up || !up.ok){
+          let _e = JSON.stringify(up && (up.data||up.error) || "");
+          if(_e.indexOf("avatar_effect")!==-1 || _e.indexOf("avatar_drawing")!==-1 || _e.indexOf("column")!==-1 || _e.indexOf("PGRST")!==-1){
+            return json({ok:false, error:"need_sql", message:"Прогони AVATAR_EFFECT_v106.sql в Supabase"}, 500);
+          }
+          return json({ok:false, error:"save_avatar_effect failed: "+_e}, 500);
+        }
+        return json({ok:true, action:"save_avatar_effect", avatar_effect: _eff});
+      }catch(e){ return json({ok:false, error: String(e)}, 500); }
+    }
+
     // === P8-C: /save_profile и /toggle_save - профиль и закладки через воркер ===
     if((url.pathname === "/save_profile" || url.pathname === "/toggle_save") && request.method === "POST"){
       try{
@@ -1280,6 +1330,37 @@ export default {
         if(avatar){
           if(!rznIsValidImageUrl(avatar)) return json({ok:false, error:"bad avatar_url - нужна прямая ссылка https:// на картинку .jpg/.png/.webp/.gif"}, 400);
         }
+        // v106 STEP 2: эффект авы в том же /save_profile (кнопка СОХРАНИТЬ). Если эффекта нет в body — ничего не трогаем.
+        let _avEffProvided = (body.avatar_effect !== undefined && body.avatar_effect !== null);
+        let _avEffClean = null;
+        let _avDrawProvided = ('avatar_drawing' in body);
+        let _avDrawClean = null;
+        if(_avEffProvided){
+          let _re = body.avatar_effect;
+          if(typeof _re === "string"){ try{ _re = JSON.parse(_re); }catch(e){ _re = null; } }
+          if(_re && typeof _re === "object" && !Array.isArray(_re)){
+            let _modes2 = ["none","grid","grid-glare","manual"];
+            let _moves2 = ["sway","circle","y","x","diagonal","pulse","rotate"];
+            let _glares2 = ["stripe","flash","diagonal"];
+            let _hex2 = /^#[0-9A-Fa-f]{6}$/;
+            _avEffClean = {
+              mode: _modes2.includes(String(_re.mode||"")) ? String(_re.mode) : "none",
+              movement: !!_re.movement,
+              movementType: _moves2.includes(String(_re.movementType||"")) ? String(_re.movementType) : "sway",
+              glareOn: !!_re.glareOn,
+              glareType: _glares2.includes(String(_re.glareType||"")) ? String(_re.glareType) : "diagonal",
+              glowOn: !!_re.glowOn,
+              glowColor: _hex2.test(String(_re.glowColor||"")) ? String(_re.glowColor) : "#8A00FF"
+            };
+            if(!_avDrawProvided && typeof _re.drawing === "string" && _re.drawing.startsWith("data:image/png;base64,") && _re.drawing.length <= 300000){ _avDrawClean = _re.drawing; _avDrawProvided = true; }
+          } else { _avEffProvided = false; }
+        }
+        if(_avDrawProvided && _avDrawClean === null){
+          let _d2 = body.avatar_drawing;
+          if(_d2 === null || _d2 === "") _avDrawClean = null;
+          else if(typeof _d2 === "string" && _d2.startsWith("data:image/png;base64,") && _d2.length <= 300000) _avDrawClean = _d2;
+          else { _avDrawProvided = false; _avDrawClean = null; }
+        }
         // v36: найти свой профиль по telegram_id + профиль по oldName (может быть дубль без telegram_id)
         let own = null;
         try{
@@ -1335,6 +1416,8 @@ export default {
         if(newName !== effectiveOld) fields.name = newName;
         if(cover) fields.cover_url = cover;
         if(avatar!==undefined && !(!bioWasLoaded && avatar===null && _preserveTarget && _preserveTarget.avatar_url)) fields.avatar_url = avatar;
+        if(_avEffProvided && _avEffClean) fields.avatar_effect = _avEffClean;
+        if(_avDrawProvided) fields.avatar_drawing = _avDrawClean;
         let savedProfile = null;
         // v36: переименование дубля - PATCH только дубля, telegram_id не трогаем, Aman не трогаем
         if(isDupRename && byOld && byOld.id){
