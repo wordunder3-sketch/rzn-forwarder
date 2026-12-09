@@ -1,4 +1,4 @@
-// RZN v87.1 STARS FIX PRE_CHECKOUT 09.12.2026: v55.1 + Stars (glow/boost/title/cover, все 1 ⭐ / 1 час ТЕСТ) + TONAds отложен: v55 + реальный формат TONAds {eventId, projectId, task_finish:{tgId,payload}} + подпись X-TonAds-Signature sha256=, остальное без изменений
+// RZN v87.3 STARS FIX PRE_CHECKOUT TOP 09.12.2026: v55.1 + Stars (glow/boost/title/cover, все 1 ⭐ / 1 час ТЕСТ) + TONAds отложен: v55 + реальный формат TONAds {eventId, projectId, task_finish:{tgId,payload}} + подпись X-TonAds-Signature sha256=, остальное без изменений
 // TONAds: projectId 704, webhook https://rzn-forwarder.wordunder3.workers.dev/tonads, secret только в env TONADS_WEBHOOK_SECRET
 // Награды: daily +10 XP (bonus_xp), rename = сброс last_rename_at на -25ч (1 extra rename), glow = glow_until +24ч + glow_color
 // Лимиты: 1 раз в сутки на каждый пункт, по Telegram ID, календарный день Москва. Дедupe по event_id.
@@ -236,6 +236,31 @@ export default {
     // P6 FINAL: принимаем все варианты имени ключа - SERVICE_ROLE_KEY, SUPABASE_SERVICE_ROLE_KEY, SUPABASE_SERVICE_ROLE, SUPABASE_SERVICE_KEY
     const SUPABASE_SERVICE_KEY = env.SUPABASE_SERVICE_ROLE_KEY || env.SUPABASE_SERVICE_ROLE || env.SERVICE_ROLE_KEY || env.SUPABASE_SERVICE_KEY || env.SUPABASE_SERVICE || env.SERVICE_ROLE || "";
     const BLOCKED_IDS_ENV = (env.BLOCKED_TELEGRAM_IDS || "").split(",").map(s=>s.trim()).filter(Boolean);
+    // === v87.3 FIX: pre_checkout — САМЫЙ ВЕРХ, до любого роута ===
+    // Telegram может слать pre_checkout на ЛЮБОЙ путь (/, /tonads, /webhook...).
+    // Если он стоит внизу — его перехватывает /tonads или другой роут и ответ никогда не доходит -> "Оплата отменена".
+    // Поэтому отвечаем сразу, клоном тела, не трогая оригинальный request.
+    const _apiTop = async (method, body) => {
+      try{
+        const _r = await fetch("https://api.telegram.org/bot"+BOT_TOKEN+"/"+method, {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(body)});
+        const _t = await _r.text(); try{ return JSON.parse(_t); }catch(e){ return {ok:false, raw:_t}; }
+      }catch(e){ return {ok:false, error:String(e)}; }
+    };
+    if(request.method === "POST"){
+      try{
+        const _clone = request.clone();
+        const _up = await _clone.json().catch(()=>null);
+        if(_up && _up.pre_checkout_query){
+          try{ await _apiTop("answerPreCheckoutQuery", {pre_checkout_query_id: _up.pre_checkout_query.id, ok:true}); }catch(e){}
+          return new Response("ok", {status:200});
+        }
+        // successful_payment тоже может прийти на любой путь — пусть идёт дальше, внизу он обработается
+      }catch(e){}
+    }
+    if(url.pathname === "/version" && request.method === "GET"){
+      return json({ok:true, worker:"v87.3", stars_test:true, stars_price:1, stars_duration_hours:1, fix:"pre_checkout at TOP, any path"});
+    }
+
 
     if(request.method === "OPTIONS") return new Response(null, {status:204, headers:{"Access-Control-Allow-Origin":"*", "Access-Control-Allow-Methods":"POST, GET, OPTIONS", "Access-Control-Allow-Headers":"Content-Type, Authorization", "Access-Control-Max-Age":"86400"}});
 
@@ -259,7 +284,7 @@ export default {
 
     // === /health - проверка переменных ===
     if((url.pathname === "/" || url.pathname === "/health") && request.method === "GET"){
-      return json({ok:true, version:"v87.1 STARS FIX PRE_CHECKOUT + HASHTAGS + RENAME IDEMPOTENT + ADMIN LINK FIX + AUTO BACKUP + AUDIT LOG + ANTI-SPAM + FEED VIA WORKER + P8-C FIX2 + CORS* + 30DAYS", auth:"ready", has_admin: !!ADMIN_ID, has_supabase: !!(SUPABASE_URL && SUPABASE_SERVICE_KEY), has_supabase_url: !!SUPABASE_URL, has_service_key: !!SUPABASE_SERVICE_KEY, has_bot: !!BOT_TOKEN, has_session_secret: !!SESSION_SECRET});
+      return json({ok:true, version:"v87.3 STARS FIX PRE_CHECKOUT TOP + HASHTAGS + RENAME IDEMPOTENT + ADMIN LINK FIX + AUTO BACKUP + AUDIT LOG + ANTI-SPAM + FEED VIA WORKER + P8-C FIX2 + CORS* + 30DAYS", auth:"ready", has_admin: !!ADMIN_ID, has_supabase: !!(SUPABASE_URL && SUPABASE_SERVICE_KEY), has_supabase_url: !!SUPABASE_URL, has_service_key: !!SUPABASE_SERVICE_KEY, has_bot: !!BOT_TOKEN, has_session_secret: !!SESSION_SECRET});
     }
 
     // === /auth - проверка Telegram initData, выдача session ===
@@ -468,7 +493,7 @@ export default {
     }
 
 
-    // === v87.1 STARS FIX PRE_CHECKOUT: /stars_create_invoice + /stars_status ===
+    // === v87.3 STARS FIX PRE_CHECKOUT TOP: /stars_create_invoice + /stars_status ===
     // ТЕСТ: всё 1 ⭐, всё на 1 час. Боевое потом: glow 1⭐/24ч, boost 10⭐/24ч, title 100⭐/30д, cover 20⭐/30д
     // Переключатель: STARS_TEST_MODE = true // v87.1: тест 1⭐/1ч, боевое потом false -> тест, false -> боевое. Цены/длительности только тут.
     const STARS_TEST_MODE = true // v87.1: тест 1⭐/1ч, боевое потом false;
