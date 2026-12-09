@@ -1,4 +1,4 @@
-// RZN v55.1 TONADS FIX REAL FORMAT 08.12.2026: v55 + реальный формат TONAds {eventId, projectId, task_finish:{tgId,payload}} + подпись X-TonAds-Signature sha256=, остальное без изменений
+// RZN v87 STARS TEST 09.12.2026: v55.1 + Stars (glow/boost/title/cover, все 1 ⭐ / 1 час ТЕСТ) + TONAds отложен: v55 + реальный формат TONAds {eventId, projectId, task_finish:{tgId,payload}} + подпись X-TonAds-Signature sha256=, остальное без изменений
 // TONAds: projectId 704, webhook https://rzn-forwarder.wordunder3.workers.dev/tonads, secret только в env TONADS_WEBHOOK_SECRET
 // Награды: daily +10 XP (bonus_xp), rename = сброс last_rename_at на -25ч (1 extra rename), glow = glow_until +24ч + glow_color
 // Лимиты: 1 раз в сутки на каждый пункт, по Telegram ID, календарный день Москва. Дедupe по event_id.
@@ -259,7 +259,7 @@ export default {
 
     // === /health - проверка переменных ===
     if((url.pathname === "/" || url.pathname === "/health") && request.method === "GET"){
-      return json({ok:true, version:"v55.1 TONADS REAL FORMAT + HASHTAGS + RENAME IDEMPOTENT + ADMIN LINK FIX + AUTO BACKUP + AUDIT LOG + ANTI-SPAM + FEED VIA WORKER + P8-C FIX2 + CORS* + 30DAYS", auth:"ready", has_admin: !!ADMIN_ID, has_supabase: !!(SUPABASE_URL && SUPABASE_SERVICE_KEY), has_supabase_url: !!SUPABASE_URL, has_service_key: !!SUPABASE_SERVICE_KEY, has_bot: !!BOT_TOKEN, has_session_secret: !!SESSION_SECRET});
+      return json({ok:true, version:"v87 STARS TEST + HASHTAGS + RENAME IDEMPOTENT + ADMIN LINK FIX + AUTO BACKUP + AUDIT LOG + ANTI-SPAM + FEED VIA WORKER + P8-C FIX2 + CORS* + 30DAYS", auth:"ready", has_admin: !!ADMIN_ID, has_supabase: !!(SUPABASE_URL && SUPABASE_SERVICE_KEY), has_supabase_url: !!SUPABASE_URL, has_service_key: !!SUPABASE_SERVICE_KEY, has_bot: !!BOT_TOKEN, has_session_secret: !!SESSION_SECRET});
     }
 
     // === /auth - проверка Telegram initData, выдача session ===
@@ -461,6 +461,120 @@ export default {
           let _ev = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "tonads_events", "telegram_id=eq."+encodeURIComponent(tid)+"&created_at=gte."+encodeURIComponent(_dayStart2)+"&select=kind&limit=10");
           if(_ev && _ev.ok && Array.isArray(_ev.data)){
             for(let _r of _ev.data){ if(_r.kind === "daily") _out.daily_taken = true; if(_r.kind === "rename") _out.rename_taken = true; if(_r.kind === "glow") _out.glow_taken = true; }
+          }
+        }catch(e){}
+        return json(_out);
+      }catch(e){ return json({ok:false, error: String(e)}, 500); }
+    }
+
+
+    // === v87 STARS TEST: /stars_create_invoice + /stars_status ===
+    // ТЕСТ: всё 1 ⭐, всё на 1 час. Боевое потом: glow 1⭐/24ч, boost 10⭐/24ч, title 100⭐/30д, cover 20⭐/30д
+    // Переключатель: STARS_TEST_MODE = true -> тест, false -> боевое. Цены/длительности только тут.
+    const STARS_TEST_MODE = true;
+    function starsCfg(_prod){
+      if(STARS_TEST_MODE) return {price:1, durationMs: 1*3600*1000};
+      if(_prod === "glow") return {price:1, durationMs: 24*3600*1000};
+      if(_prod === "boost") return {price:10, durationMs: 24*3600*1000};
+      if(_prod === "title") return {price:100, durationMs: 30*24*3600*1000};
+      if(_prod === "cover") return {price:20, durationMs: 30*24*3600*1000};
+      return {price:1, durationMs: 1*3600*1000};
+    }
+    function starsTitleFor(_prod){
+      if(_prod === "glow") return "RZN — Свечение профиля";
+      if(_prod === "boost") return "RZN — Поднять пост";
+      if(_prod === "title") return "RZN — Свой титул";
+      if(_prod === "cover") return "RZN — Своя обложка";
+      return "RZN — Звёзды";
+    }
+    function starsDescFor(_prod){
+      if(STARS_TEST_MODE) return "ТЕСТ: 1 ⭐ на 1 час. После теста цены станут боевыми.";
+      if(_prod === "glow") return "Свечение профиля на 24 часа";
+      if(_prod === "boost") return "Поднять пост наверх ленты на 24 часа";
+      if(_prod === "title") return "Свой титул на 30 дней";
+      if(_prod === "cover") return "Своя обложка профиля на 30 дней";
+      return "RZN";
+    }
+    if(url.pathname === "/stars_create_invoice" && request.method === "POST"){
+      try{
+        let auth = request.headers.get("Authorization") || "";
+        let body = await request.json().catch(()=>({}));
+        let token = auth.startsWith("Bearer ") ? auth.slice(7) : (body.token || body.session_token || "");
+        if(!token) return json({ok:false, error:"no token"}, 401);
+        if(!SESSION_SECRET) return json({ok:false, error:"SESSION_SECRET not set"}, 500);
+        if(!BOT_TOKEN) return json({ok:false, error:"BOT_TOKEN not set"}, 500);
+        let v = await p6VerifyToken(token, SESSION_SECRET, ADMIN_ID, SUPABASE_URL, SUPABASE_SERVICE_KEY, BLOCKED_IDS_ENV);
+        if(!v.ok) return json({ok:false, error: v.error||"invalid"}, 401);
+        let tid = String(v.telegram_id);
+        let product = String(body.product || "").trim().toLowerCase();
+        if(["glow","boost","title","cover"].indexOf(product) === -1) return json({ok:false, error:"bad product"}, 400);
+        let cfg = starsCfg(product);
+        let postId = String(body.post_id || body.postId || "").trim();
+        let titleText = String(body.title_text || body.titleText || "").trim().replace(/[<>\n\r]/g, "").slice(0, 30);
+        let glowColor = String(body.glow_color || body.glowColor || "JADE").trim().toUpperCase();
+        let coverUrl = String(body.cover_url || body.coverUrl || "").trim().slice(0, 2000);
+        if(product === "boost" && !postId) return json({ok:false, error:"need post_id"}, 400);
+        if(product === "title" && (!titleText || titleText.length < 2)) return json({ok:false, error:"need title_text"}, 400);
+        if(product === "cover" && (!coverUrl || !(coverUrl.indexOf("http") === 0 || coverUrl.indexOf("data:image") === 0))) return json({ok:false, error:"need cover_url"}, 400);
+        if(product === "glow"){
+          let _allowedGlow = ["JADE","GREY","UMBRELLA","SANGRIA","TAFFY","D4FF00"];
+          if(_allowedGlow.indexOf(glowColor) === -1) glowColor = "JADE";
+        }
+        // для boost проверяем что пост свой
+        if(product === "boost"){
+          try{
+            let _prof = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "profiles", "telegram_id=eq."+encodeURIComponent(tid)+"&select=name&limit=1");
+            let _myName = (_prof && _prof.ok && Array.isArray(_prof.data) && _prof.data.length) ? String(_prof.data[0].name||"") : "";
+            let _post = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "posts", "id=eq."+encodeURIComponent(postId)+"&select=id,author_name&limit=1");
+            if(!_post || !_post.ok || !Array.isArray(_post.data) || !_post.data.length) return json({ok:false, error:"post not found"}, 404);
+            if(_myName && String(_post.data[0].author_name||"") !== _myName && !v.is_admin) return json({ok:false, error:"not your post"}, 403);
+          }catch(e){}
+        }
+        // payload короткий, все детали храним в stars_payments по payload
+        let _rand = "";
+        try{ let _arr = new Uint8Array(9); crypto.getRandomValues(_arr); _rand = Array.from(_arr).map(x=>("0"+x.toString(36)).slice(-2)).join("").replace(/[^a-z0-9]/g,"").slice(0,12); }catch(e){ _rand = String(Date.now()).slice(-10) + String(Math.floor(Math.random()*9999)); }
+        let payload = "stars_" + _rand;
+        let _ins = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "POST", "stars_payments", "", {telegram_id: tid, product: product, stars: cfg.price, invoice_payload: payload, post_id: postId || null, title_text: titleText || null, glow_color: glowColor || null, cover_url: coverUrl || null, status: "pending"});
+        if(!_ins || !_ins.ok) return json({ok:false, error:"stars_payments insert failed, run STARS_v87.sql"}, 500);
+        // createInvoiceLink у Bot API
+        let _invRes = await fetch("https://api.telegram.org/bot"+BOT_TOKEN+"/createInvoiceLink", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({title: starsTitleFor(product), description: starsDescFor(product), payload: payload, currency: "XTR", prices: [{label: starsTitleFor(product), amount: cfg.price}]})});
+        let _invTxt = await _invRes.text();
+        let _inv = null; try{ _inv = JSON.parse(_invTxt); }catch(e){}
+        if(!_inv || !_inv.ok || !_inv.result) return json({ok:false, error:"createInvoiceLink failed", detail: String(_invTxt).slice(0,300)}, 500);
+        return json({ok:true, invoice_link: _inv.result, payload: payload, price: cfg.price, product: product, test_mode: STARS_TEST_MODE, duration_hours: cfg.durationMs/3600000});
+      }catch(e){ return json({ok:false, error: String(e)}, 500); }
+    }
+    if(url.pathname === "/stars_status" && (request.method === "POST" || request.method === "GET")){
+      try{
+        let auth = request.headers.get("Authorization") || "";
+        let body = await request.json().catch(()=>({}));
+        let token = auth.startsWith("Bearer ") ? auth.slice(7) : (body.token || body.session_token || "");
+        if(!token) return json({ok:false, error:"no token"}, 401);
+        if(!SESSION_SECRET) return json({ok:false, error:"SESSION_SECRET not set"}, 500);
+        let v = await p6VerifyToken(token, SESSION_SECRET, ADMIN_ID, SUPABASE_URL, SUPABASE_SERVICE_KEY, BLOCKED_IDS_ENV);
+        if(!v.ok) return json({ok:false, error: v.error||"invalid"}, 401);
+        let tid = String(v.telegram_id);
+        let _now = Date.now();
+        let _out = {ok:true, telegram_id: tid, test_mode: STARS_TEST_MODE, glow_until:null, glow_color:null, glow_active:false, title_until:null, title_text:null, title_active:false, cover_until:null, cover_url:null, cover_active:false, boosted_posts:[]};
+        try{
+          let _p = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "profiles", "telegram_id=eq."+encodeURIComponent(tid)+"&select=name,glow_until,glow_color,stars_title_until,stars_title_text,stars_cover_until,stars_cover_url&limit=1");
+          if(_p && _p.ok && Array.isArray(_p.data) && _p.data.length){
+            let _r = _p.data[0];
+            _out.glow_until = _r.glow_until || null; _out.glow_color = _r.glow_color || null;
+            if(_out.glow_until && new Date(_out.glow_until).getTime() > _now) _out.glow_active = true;
+            _out.title_until = _r.stars_title_until || null; _out.title_text = _r.stars_title_text || null;
+            if(_out.title_until && new Date(_out.title_until).getTime() > _now && _out.title_text) _out.title_active = true;
+            _out.cover_until = _r.stars_cover_until || null; _out.cover_url = _r.stars_cover_url || null;
+            if(_out.cover_until && new Date(_out.cover_until).getTime() > _now && _out.cover_url) _out.cover_active = true;
+            let _myName2 = String(_r.name||"");
+            if(_myName2){
+              try{
+                let _b = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "posts", "author_name=eq."+encodeURIComponent(_myName2)+"&select=id,boosted_until&limit=50");
+                if(_b && _b.ok && Array.isArray(_b.data)){
+                  _out.boosted_posts = _b.data.filter(x=>x.boosted_until && new Date(x.boosted_until).getTime() > _now).map(x=>({id: String(x.id), boosted_until: x.boosted_until}));
+                }
+              }catch(e){}
+            }
           }
         }catch(e){}
         return json(_out);
@@ -1391,6 +1505,62 @@ export default {
       if(update.message?.successful_payment){
         const msg = update.message;
         const pay = msg.successful_payment;
+        // === v87 STARS: оплата звёздами из мини-аппа, payload stars_xxx ===
+        if(pay.invoice_payload && String(pay.invoice_payload).indexOf("stars_") === 0){
+          try{
+            let _payload = String(pay.invoice_payload);
+            let _chargeId = String(pay.telegram_payment_charge_id || "");
+            let _fromId = String(msg.from && msg.from.id || "");
+            let _payRow = null;
+            try{
+              let _q = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "stars_payments", "invoice_payload=eq."+encodeURIComponent(_payload)+"&select=*&limit=1");
+              if(_q && _q.ok && Array.isArray(_q.data) && _q.data.length) _payRow = _q.data[0];
+            }catch(e){}
+            if(!_payRow) { await api("sendMessage", {chat_id: msg.chat.id, text: "Оплата получена, но не нашёл заказ. Напиши админу с кодом: "+_payload}); return new Response("ok", {status:200}); }
+            if(_payRow.status === "granted"){ await api("sendMessage", {chat_id: msg.chat.id, text: "Уже выдано ✅"}); return new Response("ok", {status:200}); }
+            let _prod = String(_payRow.product||"");
+            let _tid2 = String(_payRow.telegram_id || _fromId);
+            let _cfg2 = null;
+            if(STARS_TEST_MODE) _cfg2 = {price:1, durationMs: 1*3600*1000};
+            else if(_prod === "glow") _cfg2 = {price:1, durationMs: 24*3600*1000};
+            else if(_prod === "boost") _cfg2 = {price:10, durationMs: 24*3600*1000};
+            else if(_prod === "title") _cfg2 = {price:100, durationMs: 30*24*3600*1000};
+            else if(_prod === "cover") _cfg2 = {price:20, durationMs: 30*24*3600*1000};
+            else _cfg2 = {price:1, durationMs: 1*3600*1000};
+            let _until2 = new Date(Date.now() + _cfg2.durationMs).toISOString();
+            let _grantOk = true; let _grantMsg = "";
+            try{
+              if(_prod === "glow"){
+                let _col2 = String(_payRow.glow_color || "JADE").toUpperCase();
+                let _up = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "profiles", "telegram_id=eq."+encodeURIComponent(_tid2), {glow_until: _until2, glow_color: _col2});
+                if(!_up || !_up.ok) _grantOk = false;
+                _grantMsg = "✅ Свечение "+_col2+" включено на "+(_cfg2.durationMs>=24*3600*1000 ? "24 часа" : "1 час")+"! Профиль светится.";
+              } else if(_prod === "boost"){
+                let _pid = String(_payRow.post_id||"");
+                let _up2 = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "posts", "id=eq."+encodeURIComponent(_pid), {boosted_until: _until2});
+                if(!_up2 || !_up2.ok) _grantOk = false;
+                _grantMsg = "✅ Пост поднят наверх ленты на "+(_cfg2.durationMs>=24*3600*1000 ? "24 часа" : "1 час")+"!";
+              } else if(_prod === "title"){
+                let _tt = String(_payRow.title_text||"").trim();
+                let _up3 = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "profiles", "telegram_id=eq."+encodeURIComponent(_tid2), {stars_title_until: _until2, stars_title_text: _tt});
+                if(!_up3 || !_up3.ok) _grantOk = false;
+                _grantMsg = "✅ Титул «"+_tt+"» включён на "+(_cfg2.durationMs>=30*24*3600*1000 ? "30 дней" : "1 час")+"!";
+              } else if(_prod === "cover"){
+                let _cu = String(_payRow.cover_url||"");
+                let _up4 = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "profiles", "telegram_id=eq."+encodeURIComponent(_tid2), {stars_cover_until: _until2, stars_cover_url: _cu});
+                if(!_up4 || !_up4.ok) _grantOk = false;
+                _grantMsg = "✅ Своя обложка включена на "+(_cfg2.durationMs>=30*24*3600*1000 ? "30 дней" : "1 час")+"! Открой свой профиль.";
+              } else { _grantOk = false; }
+            }catch(e){ _grantOk = false; }
+            if(_grantOk){
+              try{ await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "stars_payments", "invoice_payload=eq."+encodeURIComponent(_payload), {status:"granted", granted_at: new Date().toISOString(), telegram_payment_charge_id: _chargeId}); }catch(e){}
+              await api("sendMessage", {chat_id: msg.chat.id, text: _grantMsg});
+            } else {
+              await api("sendMessage", {chat_id: msg.chat.id, text: "Оплата прошла, но выдача не сработала. Напиши админу с кодом: "+_payload});
+            }
+          }catch(e){}
+          return new Response("ok", {status:200});
+        }
         const amount = pay.total_amount;
         let level="WRITER";
         if(pay.invoice_payload.includes("500")) level="LEGEND";
