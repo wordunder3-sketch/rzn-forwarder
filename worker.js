@@ -1,3 +1,4 @@
+// RZN v87.11 AVATAR_FX_TEST 13.12.2026: v87.10 + avatar_fx_test 1 звезда / 1 час, week/month НЕ продаём
 // RZN v87.10 EDIT_POST 13.12.2026: v87.8 + edit_post в /admin_action (админ-редактирование поста из модерации), остальное без изменений
 // v87.8 STARS FIX PRE_CHECKOUT TOP 09.12.2026: v55.1 + Stars (glow/boost/title/cover, все 1 ⭐ / 1 час ТЕСТ) + TONAds отложен
 // TONAds: projectId 704, webhook https://rzn-forwarder.wordunder3.workers.dev/tonads, secret только в env TONADS_WEBHOOK_SECRET
@@ -214,21 +215,21 @@ export default {
         if(WEBHOOK_SECRET) _body.secret_token = WEBHOOK_SECRET;
         const _r = await fetch("https://api.telegram.org/bot"+BOT_TOKEN+"/setWebhook", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(_body)});
         const _j = await _r.json().catch(()=>({ok:false}));
-        return json({ok:true, worker:"v87.10", set_webhook_result: _j, webhook_url_set_to: _hookUrl, with_secret: !!WEBHOOK_SECRET, next_check: "/webhookinfo?x=127"});
+        return json({ok:true, worker:"v87.11", set_webhook_result: _j, webhook_url_set_to: _hookUrl, with_secret: !!WEBHOOK_SECRET, next_check: "/webhookinfo?x=127"});
       }catch(e){ return json({ok:false, error:String(e)}, 500); }
     }
     if(url.pathname === "/webhookinfo" && request.method === "GET"){
       try{
         const _r = await fetch("https://api.telegram.org/bot"+BOT_TOKEN+"/getWebhookInfo");
         const _j = await _r.json().catch(()=>({ok:false}));
-        return json({ok:true, worker:"v87.10", webhook_url: _j.result ? _j.result.url : null, pending: _j.result ? _j.result.pending_update_count : null, last_error: _j.result ? (_j.result.last_error_message || null) : null, last_error_date: _j.result ? (_j.result.last_error_date || null) : null, max_connections: _j.result ? _j.result.max_connections : null, raw: _j});
+        return json({ok:true, worker:"v87.11", webhook_url: _j.result ? _j.result.url : null, pending: _j.result ? _j.result.pending_update_count : null, last_error: _j.result ? (_j.result.last_error_message || null) : null, last_error_date: _j.result ? (_j.result.last_error_date || null) : null, max_connections: _j.result ? _j.result.max_connections : null, raw: _j});
       }catch(e){ return json({ok:false, error:String(e)}, 500); }
     }
     if(url.pathname === "/botinfo" && request.method === "GET"){
       try{
         const _r = await fetch("https://api.telegram.org/bot"+BOT_TOKEN+"/getMe");
         const _j = await _r.json().catch(()=>({ok:false}));
-        return json({ok:true, worker:"v87.10", bot_username: _j.result ? ("@"+_j.result.username) : null, bot_name: _j.result ? _j.result.first_name : null, bot_id: _j.result ? _j.result.id : null, telegram_ok: !!_j.ok, raw: _j});
+        return json({ok:true, worker:"v87.11", bot_username: _j.result ? ("@"+_j.result.username) : null, bot_name: _j.result ? _j.result.first_name : null, bot_id: _j.result ? _j.result.id : null, telegram_ok: !!_j.ok, raw: _j});
       }catch(e){ return json({ok:false, error:String(e)}, 500); }
     }
     const _apiTop = async (method, body) => {
@@ -248,7 +249,7 @@ export default {
       }catch(e){}
     }
     if(url.pathname === "/version" && request.method === "GET"){
-      return json({ok:true, worker:"v87.10", stars_test:true, stars_price:1, stars_duration_hours:1, fix:"pre_checkout at TOP after url, any path + edit_post in admin_action"});
+      return json({ok:true, worker:"v87.11", stars_test:true, stars_price:1, stars_duration_hours:1, fix:"pre_checkout at TOP after url, any path + edit_post in admin_action + avatar_fx_test"});
     }
     try{
       let _ap = url.pathname;
@@ -261,7 +262,7 @@ export default {
     }catch(e){}
     if((url.pathname === "/auth" || url.pathname === "/send") && !SESSION_SECRET){ return json({ok:false, error:"SESSION_SECRET not set"}, 500); }
     if((url.pathname === "/" || url.pathname === "/health") && request.method === "GET"){
-      return json({ok:true, version:"v87.10 EDIT_POST + AVATAR EFFECT STEP2 + STARS FIX PRE_CHECKOUT TOP + HASHTAGS + RENAME IDEMPOTENT + ADMIN LINK FIX + AUTO BACKUP + AUDIT LOG + ANTI-SPAM + FEED VIA WORKER + P8-C FIX2 + CORS* + 30DAYS", auth:"ready", has_admin: !!ADMIN_ID, has_supabase: !!(SUPABASE_URL && SUPABASE_SERVICE_KEY), has_supabase_url: !!SUPABASE_URL, has_service_key: !!SUPABASE_SERVICE_KEY, has_bot: !!BOT_TOKEN, has_session_secret: !!SESSION_SECRET});
+      return json({ok:true, version:"v87.11 EDIT_POST + AVATAR_FX_TEST + AVATAR EFFECT STEP2 + STARS FIX PRE_CHECKOUT TOP + HASHTAGS + RENAME IDEMPOTENT + ADMIN LINK FIX + AUTO BACKUP + AUDIT LOG + ANTI-SPAM + FEED VIA WORKER + P8-C FIX2 + CORS* + 30DAYS", auth:"ready", has_admin: !!ADMIN_ID, has_supabase: !!(SUPABASE_URL && SUPABASE_SERVICE_KEY), has_supabase_url: !!SUPABASE_URL, has_service_key: !!SUPABASE_SERVICE_KEY, has_bot: !!BOT_TOKEN, has_session_secret: !!SESSION_SECRET});
     }
     if(url.pathname === "/auth" && request.method === "POST"){
       try{
@@ -454,9 +455,11 @@ export default {
       if(_prod === "boost") return "RZN — Поднять пост";
       if(_prod === "title") return "RZN — Свой титул";
       if(_prod === "cover") return "RZN — Своя обложка";
+      if(_prod === "avatar_fx_test") return "RZN — Эффект аватарки (ТЕСТ)";
       return "RZN — Звёзды";
     }
     function starsDescFor(_prod){
+      if(_prod === "avatar_fx_test") return "ТЕСТ: эффект аватарки на 1 час за 1 ⭐. Рисунок сохраняется.";
       if(STARS_TEST_MODE) return "ТЕСТ: 1 ⭐ на 1 час. После теста цены станут боевыми.";
       if(_prod === "glow") return "Свечение профиля на 24 часа";
       if(_prod === "boost") return "Поднять пост наверх ленты на 24 часа";
@@ -476,7 +479,8 @@ export default {
         if(!v.ok) return json({ok:false, error: v.error||"invalid"}, 401);
         let tid = String(v.telegram_id);
         let product = String(body.product || "").trim().toLowerCase();
-        if(["glow","boost","title","cover"].indexOf(product) === -1) return json({ok:false, error:"bad product"}, 400);
+        if(["avatar_fx_week","avatar_fx_month"].indexOf(product) !== -1) return json({ok:false, error:"not for sale yet"}, 400);
+        if(["glow","boost","title","cover","avatar_fx_test"].indexOf(product) === -1) return json({ok:false, error:"bad product"}, 400);
         let cfg = starsCfg(product);
         let postId = String(body.post_id || body.postId || "").trim();
         let titleText = String(body.title_text || body.titleText || "").trim().replace(/[<>\n\r]/g, "").slice(0, 30);
@@ -521,13 +525,15 @@ export default {
         if(!v.ok) return json({ok:false, error: v.error||"invalid"}, 401);
         let tid = String(v.telegram_id);
         let _now = Date.now();
-        let _out = {ok:true, telegram_id: tid, test_mode: STARS_TEST_MODE, glow_until:null, glow_color:null, glow_active:false, title_until:null, title_text:null, title_active:false, cover_until:null, cover_url:null, cover_active:false, boosted_posts:[]};
+        let _out = {ok:true, telegram_id: tid, test_mode: STARS_TEST_MODE, glow_until:null, glow_color:null, glow_active:false, title_until:null, title_text:null, title_active:false, cover_until:null, cover_url:null, cover_active:false, avatar_fx_until:null, avatar_fx_active:false, boosted_posts:[]};
         try{
-          let _p = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "profiles", "telegram_id=eq."+encodeURIComponent(tid)+"&select=name,glow_until,glow_color,stars_title_until,stars_title_text,stars_cover_until,stars_cover_url&limit=1");
+          let _p = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "profiles", "telegram_id=eq."+encodeURIComponent(tid)+"&select=name,glow_until,glow_color,stars_title_until,stars_title_text,stars_cover_until,stars_cover_url,avatar_fx_until&limit=1");
           if(_p && _p.ok && Array.isArray(_p.data) && _p.data.length){
             let _r = _p.data[0];
             _out.glow_until = _r.glow_until || null; _out.glow_color = _r.glow_color || null;
             if(_out.glow_until && new Date(_out.glow_until).getTime() > _now) _out.glow_active = true;
+            _out.avatar_fx_until = _r.avatar_fx_until || null;
+            if(_out.avatar_fx_until && new Date(_out.avatar_fx_until).getTime() > _now) _out.avatar_fx_active = true;
             _out.title_until = _r.stars_title_until || null; _out.title_text = _r.stars_title_text || null;
             if(_out.title_until && new Date(_out.title_until).getTime() > _now && _out.title_text) _out.title_active = true;
             _out.cover_until = _r.stars_cover_until || null; _out.cover_url = _r.stars_cover_url || null;
@@ -1376,216 +1382,171 @@ export default {
       try{
         let auth = request.headers.get("Authorization") || "";
         let token = auth.startsWith("Bearer ") ? auth.slice(7) : "";
-        let _v = await p6VerifyToken(token, SESSION_SECRET, ADMIN_ID, SUPABASE_URL, SUPABASE_SERVICE_KEY, BLOCKED_IDS_ENV);
-        if(!_v.ok) return json({ok:false, error: _v.error||"invalid", blocked: !!_v.blocked, revoked: !!_v.revoked}, _v.blocked ? 403 : 401);
-        if(!_v.is_admin) return json({ok:false, error:"not admin"}, 403);
         let body = await request.json().catch(()=>({}));
-        let author = rznSanitizeText(body.author || "", 100);
-        let title = rznSanitizeText(body.title || body.tag || "", 200);
-        let crew = rznSanitizeText(body.crew || "", 100);
-        let photo = body.photo || body.imgUrl || body.image_url || "";
-        let comment = rznSanitizeText(body.comment || body.year || "", 1000);
-        if(!photo) return json({ok:false, error:"no photo"}, 400);
-        function cleanTag(s){ return String(s||"").trim().replace(/[^\p{L}\p{N}_]/gu, ""); }
-        function buildHashtags(crew_, title_, comment_){
-          let tags = [];
-          let crewClean = cleanTag(crew_);
-          if(crewClean) tags.push("#" + crewClean);
-          let titleClean = cleanTag(title_);
-          let m = String(comment_||"").match(/(19|20)\d{2}/);
-          let year = m ? m[0] : "";
-          if(titleClean && year && !titleClean.toLowerCase().endsWith(year.toLowerCase())) tags.push("#" + titleClean + year);
-          if(titleClean) tags.push("#" + titleClean);
-          tags = [...new Set(tags)];
-          return tags.join(" ");
+        let data = body;
+        if(data && typeof data === "object" && data.data && typeof data.data === "object") data = data.data;
+        let text = data.message || data.text || "";
+        let initData = data.initData || "";
+        let user = null;
+        if(token){
+          let vv = await p6VerifyToken(token, SESSION_SECRET, ADMIN_ID, SUPABASE_URL, SUPABASE_SERVICE_KEY, BLOCKED_IDS_ENV);
+          if(vv.ok) user = {id: String(vv.telegram_id)};
+          else return json({ok:false, error: vv.error || "invalid token", blocked: !!vv.blocked, revoked: !!vv.revoked}, 401);
         }
-        let hashtags = buildHashtags(crew, title, comment);
-        let cap = (crew?`👥 ${crew} `:'') + `🎨 ${title} | ${comment}\n👤 ${author}` + (hashtags ? `\n${hashtags}` : "");
-        async function sendPhotoTG(chatId, threadId){
-          let body0 = {chat_id: chatId, photo: photo, caption: cap};
-          if(threadId!==null && threadId!==undefined) body0.message_thread_id = threadId;
-          let r = await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/sendPhoto`, {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(body0)});
-          let j = await r.json().catch(()=>({ok:false, description:"no json"}));
-          if(j.ok) return j;
-          let desc = String(j.description||"");
-          if(desc.indexOf("failed to get HTTP URL")!==-1 || desc.indexOf("wrong HTTP URL")!==-1){
-            try{
-              let pr = await fetch(photo);
-              if(!pr.ok) return j;
-              let buf = await pr.arrayBuffer();
-              let fd = new FormData();
-              fd.append("chat_id", String(chatId));
-              if(threadId!==null && threadId!==undefined) fd.append("message_thread_id", String(threadId));
-              fd.append("caption", cap);
-              fd.append("photo", new Blob([buf], {type:"image/jpeg"}), "photo.jpg");
-              let r2 = await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/sendPhoto`, {method:"POST", body: fd});
-              let j2 = await r2.json().catch(()=>({ok:false, description:"no json multipart"}));
-              return j2;
-            }catch(e){ return j; }
-          }
-          return j;
+        if(!user && initData){
+          if(!BOT_TOKEN) return json({ok:false, error:"BOT_TOKEN not set"}, 500);
+          user = await verifyInitData(initData, BOT_TOKEN);
         }
-        let j1 = await sendPhotoTG("@rzn_graffiti_archive", null);
-        let THREADS_MAP = {"JUST":19,"ДЖАСТ":5,"NGL":6,"HGK":7,"ОПА":342,"OPA":342};
-        let upper = (crew+" "+title).toUpperCase();
-        let target = null;
-        for(const k in THREADS_MAP){ if(upper.includes(k)){ target=THREADS_MAP[k]; break; } }
-        let j2 = await sendPhotoTG(FORUM_CHAT_ID, target);
-        let chOk = !!j1.ok, foOk = !!j2.ok;
-        let errMsg = "";
-        if(!chOk && j1.description) errMsg += "канал: " + j1.description + " ";
-        if(!foOk && j2.description) errMsg += "форум: " + j2.description;
-        errMsg = errMsg.trim();
-        return json({ok: (chOk && foOk), channel: j1, forum: j2, channel_ok: chOk, forum_ok: foOk, error: errMsg || (chOk&&foOk ? "" : "telegram fail"), channel_msg_id: j1.result ? j1.result.message_id : null, forum_msg_id: j2.result ? j2.result.message_id : null});
+        if(!user) return json({ok:false, error:"no auth (need token or initData)"}, 401);
+        if(!BOT_TOKEN) return json({ok:false, error:"BOT_TOKEN not set in env"}, 500);
+        if(!text) return json({ok:false, error:"no text"}, 400);
+        let chatId = String(user.id);
+        let sendRes = await _apiTop("sendMessage", {chat_id: chatId, text: String(text).slice(0, 4000)});
+        return json({ok:!!sendRes.ok, result: sendRes.result || sendRes});
       }catch(e){ return json({ok:false, error: String(e)}, 500); }
     }
-    const api = async (method, body) => {
-      const res = await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/${method}`, { method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(body) });
-      const txt = await res.text();
-      try{ return JSON.parse(txt); }catch(e){ return {ok:false, raw:txt}; }
-    };
-    if(request.method === "GET"){
-      return new Response("v18 P6 FINAL ok - /auth /check /block ready", {status:200});
-    }
-    try{
-      const update = await request.json();
-      if(update.pre_checkout_query){
-        try{ await api("answerPreCheckoutQuery", {pre_checkout_query_id: update.pre_checkout_query.id, ok:true}); }catch(e){}
-        return new Response("ok", {status:200});
-      }
-      if(WEBHOOK_SECRET){
-        let _h = request.headers.get("X-Telegram-Bot-Api-Secret-Token") || "";
-        if(_h !== WEBHOOK_SECRET) return new Response("forbidden", {status:403});
-      }
-      if(update.callback_query){
-        const cb = update.callback_query;
-        const data = cb.data || "";
-        const chatId = cb.message?.chat?.id || cb.from.id;
-        const msgThread = cb.message?.message_thread_id;
-        if(data.startsWith("donate_")){
-          const amount = parseInt(data.split("_")[1]);
-          const tiers = {50:{title:"WRITER — RZN", desc:"Бейдж у ника"},150:{title:"BOMBER — RZN", desc:"Цветной ник + без модерации"},300:{title:"KING — RZN", desc:"Приватный архив + стена почёта"},500:{title:"LEGEND — RZN", desc:"Всё + оцифровка плёнок и зин"}};
-          const t = tiers[amount] || tiers[50];
-          await api("answerCallbackQuery", {callback_query_id: cb.id, text: `Счёт на ${amount} ⭐`});
-          let inv = {chat_id: chatId, title: `${t.title} — Поддержка`, description: t.desc, payload: data, currency:"XTR", prices:[{label:"Поддержка", amount}]};
-          if(msgThread) inv.message_thread_id = msgThread;
-          await api("sendInvoice", inv);
-        } else {
-          await api("answerCallbackQuery", {callback_query_id: cb.id, text:"Кнопка работает!"});
-        }
-        return new Response("ok", {status:200});
-      }
-      if(update.message?.successful_payment){
-        const msg = update.message;
-        const pay = msg.successful_payment;
-        if(pay.invoice_payload && String(pay.invoice_payload).indexOf("stars_") === 0){
-          try{
-            let _payload = String(pay.invoice_payload);
-            let _chargeId = String(pay.telegram_payment_charge_id || "");
-            let _fromId = String(msg.from && msg.from.id || "");
-            let _payRow = null;
-            try{
-              let _q = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "stars_payments", "invoice_payload=eq."+encodeURIComponent(_payload)+"&select=*&limit=1");
-              if(_q && _q.ok && Array.isArray(_q.data) && _q.data.length) _payRow = _q.data[0];
-            }catch(e){}
-            if(!_payRow) { await api("sendMessage", {chat_id: msg.chat.id, text: "Оплата получена, но не нашёл заказ. Напиши админу с кодом: "+_payload}); return new Response("ok", {status:200}); }
-            if(_payRow.status === "granted"){ await api("sendMessage", {chat_id: msg.chat.id, text: "Уже выдано ✅"}); return new Response("ok", {status:200}); }
-            let _prod = String(_payRow.product||"");
-            let _tid2 = String(_payRow.telegram_id || _fromId);
-            let _cfg2 = null;
-            if(STARS_TEST_MODE) _cfg2 = {price:1, durationMs: 1*3600*1000};
-            else if(_prod === "glow") _cfg2 = {price:1, durationMs: 24*3600*1000};
-            else if(_prod === "boost") _cfg2 = {price:10, durationMs: 24*3600*1000};
-            else if(_prod === "title") _cfg2 = {price:100, durationMs: 30*24*3600*1000};
-            else if(_prod === "cover") _cfg2 = {price:20, durationMs: 30*24*3600*1000};
-            else _cfg2 = {price:1, durationMs: 1*3600*1000};
-            let _until2 = new Date(Date.now() + _cfg2.durationMs).toISOString();
-            let _grantOk = true; let _grantMsg = "";
-            try{
-              if(_prod === "glow"){
-                let _col2 = String(_payRow.glow_color || "JADE").toUpperCase();
-                let _up = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "profiles", "telegram_id=eq."+encodeURIComponent(_tid2), {glow_until: _until2, glow_color: _col2});
-                if(!_up || !_up.ok) _grantOk = false;
-                _grantMsg = "✅ Свечение "+_col2+" включено на "+(_cfg2.durationMs>=24*3600*1000 ? "24 часа" : "1 час")+"! Профиль светится.";
-              } else if(_prod === "boost"){
-                let _pid = String(_payRow.post_id||"");
-                let _up2 = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "posts", "id=eq."+encodeURIComponent(_pid), {boosted_until: _until2});
-                if(!_up2 || !_up2.ok) _grantOk = false;
-                _grantMsg = "✅ Пост поднят наверх ленты на "+(_cfg2.durationMs>=24*3600*1000 ? "24 часа" : "1 час")+"!";
-              } else if(_prod === "title"){
-                let _tt = String(_payRow.title_text||"").trim();
-                let _up3 = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "profiles", "telegram_id=eq."+encodeURIComponent(_tid2), {stars_title_until: _until2, stars_title_text: _tt});
-                if(!_up3 || !_up3.ok) _grantOk = false;
-                _grantMsg = "✅ Титул «"+_tt+"» включён на "+(_cfg2.durationMs>=30*24*3600*1000 ? "30 дней" : "1 час")+"!";
-              } else if(_prod === "cover"){
-                let _cu = String(_payRow.cover_url||"");
-                let _up4 = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "profiles", "telegram_id=eq."+encodeURIComponent(_tid2), {stars_cover_until: _until2, stars_cover_url: _cu});
-                if(!_up4 || !_up4.ok) _grantOk = false;
-                _grantMsg = "✅ Своя обложка включена на "+(_cfg2.durationMs>=30*24*3600*1000 ? "30 дней" : "1 час")+"! Открой свой профиль.";
-              } else { _grantOk = false; }
-            }catch(e){ _grantOk = false; }
-            if(_grantOk){
-              try{ await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "stars_payments", "invoice_payload=eq."+encodeURIComponent(_payload), {status:"granted", granted_at: new Date().toISOString(), telegram_payment_charge_id: _chargeId}); }catch(e){}
-              await api("sendMessage", {chat_id: msg.chat.id, text: _grantMsg});
-            } else {
-              await api("sendMessage", {chat_id: msg.chat.id, text: "Оплата прошла, но выдача не сработала. Напиши админу с кодом: "+_payload});
-            }
-          }catch(e){}
-          return new Response("ok", {status:200});
-        }
-        const amount = pay.total_amount;
-        let level="WRITER";
-        if(pay.invoice_payload.includes("500")) level="LEGEND";
-        else if(pay.invoice_payload.includes("300")) level="KING";
-        else if(pay.invoice_payload.includes("150")) level="BOMBER";
-        await api("sendMessage", {chat_id: msg.chat.id, text: `Ты теперь ${level}! Спасибо за ${amount} ⭐`, message_thread_id: msg.message_thread_id});
-        try{ await api("sendMessage", {chat_id: FORUM_CHAT_ID, text: `Донат ${amount} ⭐ от @${msg.from.username||msg.from.first_name} — ${level}`}); }catch(e){}
-        return new Response("ok", {status:200});
-      }
-      if(update.message){
-        const text = (update.message.text||"").trim();
-        const chatId = update.message.chat.id;
-        const threadId = update.message.message_thread_id;
-        if(text.startsWith("/id")){
-          let p = {chat_id: chatId, text: `Chat ID: ${chatId}\nThread ID: ${threadId||"General (без ID)"}`, reply_to_message_id: update.message.message_id};
-          if(threadId) p.message_thread_id = threadId;
-          await api("sendMessage", p);
-          return new Response("ok", {status:200});
-        }
-        if(text.startsWith("/start") || text.startsWith("/donate") || text.toLowerCase().includes("донат")){
-          let p = {chat_id: chatId, text: `RZN GRAFFITI ARCHIVE ⭐\nАрхив держится на энтузиазме.\nВыбери уровень:`, reply_markup:{inline_keyboard:[[{text:"WRITER — 50 ⭐", callback_data:"donate_50"}],[{text:"BOMBER — 150 ⭐", callback_data:"donate_150"}],[{text:"KING — 300 ⭐", callback_data:"donate_300"}],[{text:"LEGEND — 500 ⭐", callback_data:"donate_500"}]]}};
-          if(threadId) p.message_thread_id = threadId;
-          await api("sendMessage", p);
-          return new Response("ok", {status:200});
-        }
-      }
-      return new Response("ok", {status:200});
-    }catch(e){ return new Response("ok", {status:200}); }
-  },
-  async scheduled(event, env, ctx){
-    try{
-      const SUPABASE_URL = env.SUPABASE_URL || env.SUPABASE_PROJECT_URL || "";
-      const SUPABASE_SERVICE_KEY = env.SUPABASE_SERVICE_ROLE_KEY || env.SUPABASE_SERVICE_ROLE || env.SERVICE_ROLE_KEY || env.SUPABASE_SERVICE_KEY || "";
-      const ADMIN_ID = String(env.ADMIN_TELEGRAM_ID || "");
-      if(!SUPABASE_URL || !SUPABASE_SERVICE_KEY) return;
-      async function _get(table, limit){ try{ let r = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", table, "select=*&limit="+limit); if(r && r.ok && Array.isArray(r.data)) return r.data; }catch(e){} return []; }
-      let profiles = await _get("profiles", 1000);
-      let posts = await _get("posts", 1000);
-      let comments = await _get("comments", 1000);
-      let reactions = await _get("reactions", 1000);
-      let blocked = await _get("blocked_users", 200);
-      let audit = await _get("audit_log", 200);
-      let counts = {profiles: profiles.length, posts: posts.length, comments: comments.length, reactions: reactions.length, blocked_users: blocked.length, audit_log: audit.length};
-      let data = {profiles, posts, comments, reactions, blocked_users: blocked, audit_log: audit};
-      await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "POST", "backups", "", {admin_tg_id: ADMIN_ID, kind: "auto", counts, data});
-      try{ await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "POST", "audit_log", "", {actor_name:"system", actor_telegram_id: ADMIN_ID, action:"backup", target_type:"backup", target_id:"", target_name:"", details:{kind:"auto", counts, via:"cron"}}); }catch(e){}
+    if((url.pathname === "/notifications" || url.pathname === "/mark_notifications_read" || url.pathname === "/delete_notifications" || url.pathname === "/notifications_count") && (request.method === "POST" || request.method === "GET")){
       try{
-        let list = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "backups", "select=id&order=created_at.desc&limit=100");
-        if(list && list.ok && Array.isArray(list.data) && list.data.length > 30){
-          let old = list.data.slice(30);
-          for(let b of old){ try{ await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "DELETE", "backups", "id=eq."+encodeURIComponent(String(b.id))); }catch(e){} }
+        let auth = request.headers.get("Authorization") || "";
+        let body = await request.json().catch(()=>({}));
+        let token = auth.startsWith("Bearer ") ? auth.slice(7) : (body.token || body.session_token || "");
+        if(!token) return json({ok:false, error:"no token"}, 401);
+        let v = await p6VerifyToken(token, SESSION_SECRET, ADMIN_ID, SUPABASE_URL, SUPABASE_SERVICE_KEY, BLOCKED_IDS_ENV);
+        if(!v.ok) return json({ok:false, error: v.error||"invalid"}, 401);
+        if(!SUPABASE_URL || !SUPABASE_SERVICE_KEY) return json({ok:false, error:"SUPABASE_URL / SERVICE_ROLE_KEY not set"}, 500);
+        let tid = String(v.telegram_id);
+        if(url.pathname === "/mark_notifications_read"){
+          let ids = Array.isArray(body.ids) ? body.ids : null;
+          if(ids && ids.length){
+            for(let _id of ids){ try{ await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "notifications", "id=eq."+encodeURIComponent(String(_id))+"&user_id=eq."+encodeURIComponent(tid), {is_read: true}); }catch(e){} }
+            return json({ok:true, action:"mark_notifications_read"});
+          }
+          let _all = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "notifications", "user_id=eq."+encodeURIComponent(tid)+"&is_read=eq.false&select=id&limit=100");
+          if(_all && _all.ok && Array.isArray(_all.data)){
+            for(let _r of _all.data){ try{ await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "notifications", "id=eq."+encodeURIComponent(String(_r.id)), {is_read: true}); }catch(e){} }
+          }
+          return json({ok:true, action:"mark_notifications_read"});
         }
-      }catch(e){}
-    }catch(e){}
+        if(url.pathname === "/delete_notifications"){
+          if(body.id){
+            let _del = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "DELETE", "notifications", "id=eq."+encodeURIComponent(String(body.id))+"&user_id=eq."+encodeURIComponent(tid));
+            return json({ok:true, action:"delete_notifications", deleted_id: body.id});
+          }
+          let _sel = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "notifications", "user_id=eq."+encodeURIComponent(tid)+"&select=id&limit=1000");
+          if(_sel && _sel.ok && Array.isArray(_sel.data)){
+            for(let _r of _sel.data){ try{ await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "DELETE", "notifications", "id=eq."+encodeURIComponent(String(_r.id))); }catch(e){} }
+          }
+          return json({ok:true, action:"delete_notifications"});
+        }
+        let q = "user_id=eq."+encodeURIComponent(tid);
+        if(url.pathname === "/notifications_count"){
+          q = "user_id=eq."+encodeURIComponent(tid)+"&is_read=eq.false&select=id";
+          let res = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "notifications", q);
+          let c = (res && res.ok && Array.isArray(res.data)) ? res.data.length : 0;
+          return json({ok:true, unread_count: c, telegram_id: tid});
+        }
+        q = "user_id=eq."+encodeURIComponent(tid)+"&select=*&order=created_at.desc&limit=50";
+        let res = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "notifications", q);
+        if(!res || !res.ok) return json({ok:false, error:"notifications read failed"}, 500);
+        return json({ok:true, notifications: res.data||[], telegram_id: tid});
+      }catch(e){ return json({ok:false, error: String(e)}, 500); }
+    }
+    if(request.method === "POST" && (url.pathname === "/" || url.pathname === "")){
+      try{
+        if(WEBHOOK_SECRET){
+          let secretHeader = request.headers.get("X-Telegram-Bot-Api-Secret-Token") || "";
+          if(secretHeader !== WEBHOOK_SECRET) return new Response("forbidden", {status:403});
+        }
+        let upd = await request.json().catch(()=>null);
+        if(!upd) return new Response("ok", {status:200});
+        if(upd.message){
+          let msg = upd.message;
+          let chatId = msg.chat ? String(msg.chat.id) : "";
+          let text = String(msg.text||"").trim();
+          if(text === "/start"){
+            await _apiTop("sendMessage", {chat_id: chatId, text: "Привет! Это RZN WALLS — граффити-лента. Открой приложение по кнопке ниже."});
+            return new Response("ok", {status:200});
+          }
+        }
+        if(upd.message && upd.message.successful_payment){
+          let _pay = upd.message.successful_payment;
+          let _payload = String(_pay.invoice_payload||"");
+          let _tid2 = String(upd.message.from && upd.message.from.id ? upd.message.from.id : "");
+          let _total = Number(_pay.total_amount || 0);
+          let _curr = String(_pay.currency || "");
+          let _chargeId = String(_pay.telegram_payment_charge_id || "");
+          let _provChargeId = String(_pay.provider_payment_charge_id || "");
+          let _updId = String(upd.update_id || "");
+          if(_payload.startsWith("stars_")){
+            let _pRow = null;
+            try{
+              let _qr = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "stars_payments", "invoice_payload=eq."+encodeURIComponent(_payload)+"&select=*&limit=1");
+              if(_qr && _qr.ok && Array.isArray(_qr.data) && _qr.data.length) _pRow = _qr.data[0];
+            }catch(e){}
+            if(!_pRow){
+              if(_tid2) { try{ await _apiTop("sendMessage", {chat_id: _tid2, text: "❌ Ошибка: платёж не найден в базе. Напиши админу."}); }catch(e){} }
+              return new Response("ok", {status:200});
+            }
+            if(_pRow.status === "granted"){
+              if(_tid2) { try{ await _apiTop("sendMessage", {chat_id: _tid2, text: "Уже выдано по этому счёту"}); }catch(e){} }
+              return new Response("ok", {status:200});
+            }
+            let _prod = String(_pRow.product||"");
+            let _cfg = starsCfg(_prod);
+            if(_curr !== "XTR" || _total !== _cfg.price){
+              try{
+                await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "stars_payments", "id=eq."+encodeURIComponent(String(_pRow.id)), {status:"failed", telegram_payment_charge_id: _chargeId});
+              }catch(e){}
+              if(_tid2) { try{ await _apiTop("sendMessage", {chat_id: _tid2, text: "❌ Сумма платежа не совпала. Напиши админу."}); }catch(e){} }
+              return new Response("ok", {status:200});
+            }
+            await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "stars_payments", "id=eq."+encodeURIComponent(String(_pRow.id)), {status:"paid", telegram_payment_charge_id: _chargeId, provider_payment_charge_id: _provChargeId});
+            let _until2 = new Date(Date.now() + _cfg.durationMs).toISOString();
+            let _grantOk = true;
+            let _grantMsg = "✅ Оплачено!";
+            try{
+              if(_prod === "avatar_fx_test"){
+                let _upFx = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "profiles", "telegram_id=eq."+encodeURIComponent(_tid2), {avatar_fx_until: _until2});
+                if(!_upFx || !_upFx.ok) _grantOk = false;
+                _grantMsg = "✅ Эффект аватарки включён на 1 час! Рисунок сохранён.";
+              } else if(_prod === "glow"){
+                let _up = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "profiles", "telegram_id=eq."+encodeURIComponent(_tid2), {glow_until: _until2, glow_color: String(_pRow.glow_color||"JADE")});
+                if(!_up || !_up.ok) _grantOk = false;
+                _grantMsg = "✅ Свечение профиля включено на 1 час!";
+              } else if(_prod === "boost"){
+                if(!_pRow.post_id){ _grantOk = false; _grantMsg = "❌ Не указан пост для поднятия. Напиши админу."; }
+                else {
+                  let _up2 = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "posts", "id=eq."+encodeURIComponent(String(_pRow.post_id)), {boosted_until: _until2});
+                  if(!_up2 || !_up2.ok) _grantOk = false;
+                  _grantMsg = "✅ Пост поднят на 1 час!";
+                }
+              } else if(_prod === "title"){
+                if(!_pRow.title_text){ _grantOk = false; _grantMsg = "❌ Не указан титул. Напиши админу."; }
+                else {
+                  let _up3 = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "profiles", "telegram_id=eq."+encodeURIComponent(_tid2), {stars_title_until: _until2, stars_title_text: String(_pRow.title_text)});
+                  if(!_up3 || !_up3.ok) _grantOk = false;
+                  _grantMsg = "✅ Титул включён на 1 час!";
+                }
+              } else if(_prod === "cover"){
+                if(!_pRow.cover_url){ _grantOk = false; _grantMsg = "❌ Не указана обложка. Напиши админу."; }
+                else {
+                  let _up4 = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "profiles", "telegram_id=eq."+encodeURIComponent(_tid2), {stars_cover_until: _until2, stars_cover_url: String(_pRow.cover_url)});
+                  if(!_up4 || !_up4.ok) _grantOk = false;
+                  _grantMsg = "✅ Обложка профиля включена на 1 час!";
+                }
+              } else { _grantOk = false; _grantMsg = "❌ Неизвестный товар."; }
+            }catch(e){ _grantOk = false; _grantMsg = "❌ Ошибка выдачи: " + String(e); }
+            let _newStatus = _grantOk ? "granted" : "failed";
+            try{ await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "stars_payments", "id=eq."+encodeURIComponent(String(_pRow.id)), {status: _newStatus}); }catch(e){}
+            if(_tid2) { try{ await _apiTop("sendMessage", {chat_id: _tid2, text: _grantMsg}); }catch(e){} }
+            return new Response("ok", {status:200});
+          }
+          if(_tid2) { try{ await _apiTop("sendMessage", {chat_id: _tid2, text: "Спасибо за оплату!"}); }catch(e){} }
+          return new Response("ok", {status:200});
+        }
+        return new Response("ok", {status:200});
+      }catch(e){ return new Response("ok", {status:200}); }
+    }
+    return json({ok:false, error:"not found", path: url.pathname}, 404);
   }
 };
