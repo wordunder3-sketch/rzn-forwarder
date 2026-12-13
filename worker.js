@@ -1,4 +1,5 @@
-// RZN v87.8 STARS FIX PRE_CHECKOUT TOP 09.12.2026: v55.1 + Stars (glow/boost/title/cover, все 1 ⭐ / 1 час ТЕСТ) + TONAds отложен: v55 + реальный формат TONAds {eventId, projectId, task_finish:{tgId,payload}} + подпись X-TonAds-Signature sha256=, остальное без изменений
+// RZN v87.10 EDIT_POST 13.12.2026: v87.8 + edit_post в /admin_action (админ-редактирование поста из модерации), остальное без изменений
+// v87.8 STARS FIX PRE_CHECKOUT TOP 09.12.2026: v55.1 + Stars (glow/boost/title/cover, все 1 ⭐ / 1 час ТЕСТ) + TONAds отложен
 // TONAds: projectId 704, webhook https://rzn-forwarder.wordunder3.workers.dev/tonads, secret только в env TONADS_WEBHOOK_SECRET
 // Награды: daily +10 XP (bonus_xp), rename = сброс last_rename_at на -25ч (1 extra rename), glow = glow_until +24ч + glow_color
 // Лимиты: 1 раз в сутки на каждый пункт, по Telegram ID, календарный день Москва. Дедupe по event_id.
@@ -6,13 +7,11 @@
 // FIX: v17 broke /block /unblock /revoke /check /comment etc - v26 restores them AND keeps /api/*
 // FIX: VPN OFF in Telegram = Load failed, workers.dev blocked without VPN in RU - turn VPN ON before opening Mini App
 // P6 FINAL 04.12.2026: блок по Telegram ID + отзыв сессий. БЛОК НЕ УДАЛЯЕТ профиль/ник/работы/XP - только замок. Разблок возвращает тот же профиль. (blocked_users / revoked_sessions в Supabase, fallback BLOCKED_TELEGRAM_IDS в env). /check, /block, /unblock, /revoke, /list_blocked. /auth и /send проверяют блок. Исправлен WEBHOOK_SECRET (раньше был не определён).
-
 // RZN v16 UNIFIED Worker - принимает оба формата токена (new hex + old base64) - BOT_TOKEN только из env, проверка Telegram initData
 // В Cloudflare Dashboard -> Workers -> rzn-forwarder -> Settings -> Variables:
 //  BOT_TOKEN = только из переменных Cloudflare, в коде НЕТ
 //  ADMIN_TELEGRAM_ID = твой Telegram ID, только в переменных Cloudflare
 //  SESSION_SECRET = только в переменных Cloudflare
-
 // FIX_SECURITY: rate-limit для /auth, best-effort (per isolate)
 let _rlMap = new Map();
 let _spamCommentMap = new Map();
@@ -25,8 +24,6 @@ function rznRateLimit(ip, limit, windowMs){
   if(rec.count > limit) return false;
   return true;
 }
-
-// v52 NO DOUBLE RENAME + ADMIN LINK FIX: защита /feed и /create_post от спама по IP
 let _rlFeedMap = new Map();
 let _rlCreateMap = new Map();
 function rznGetIP(req){
@@ -42,13 +39,10 @@ function rznIPRateLimit(map, ip, limit, windowMs){
   if(rec.count > limit) return false;
   return true;
 }
-
 const FORUM_CHAT_ID = "-1003905818473";
-
 function json(data, status=200){
   return new Response(JSON.stringify(data), { status, headers: {"Content-Type":"application/json", "Access-Control-Allow-Origin":"*", "Access-Control-Allow-Methods":"POST, GET, OPTIONS", "Access-Control-Allow-Headers":"Content-Type, Authorization"} });
 }
-
 async function hmacSha256(key, message){
   let k = await crypto.subtle.importKey("raw", key, {name:"HMAC", hash:"SHA-256"}, false, ["sign"]);
   let sig = await crypto.subtle.sign("HMAC", k, new TextEncoder().encode(message));
@@ -56,17 +50,14 @@ async function hmacSha256(key, message){
 }
 function toHex(bytes){ return [...bytes].map(b=>b.toString(16).padStart(2,'0')).join(''); }
 async function sha256Bytes(text){ let d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)); return new Uint8Array(d); }
-
 async function verifyInitData(initData, botToken){
   try{
     let params = new URLSearchParams(initData);
     let hash = params.get("hash");
     if(!hash) return null;
     params.delete("hash");
-    // Проверка срока - не старше 24ч
     let authDate = parseInt(params.get("auth_date")||"0");
     if(Date.now()/1000 - authDate > 86400) return null;
-    // Сортировка ключей
     let keys = [...params.keys()].sort();
     let check = keys.map(k=> k+"="+params.get(k)).join("\n");
     let secret = await hmacSha256(new TextEncoder().encode("WebAppData"), botToken);
@@ -75,12 +66,9 @@ async function verifyInitData(initData, botToken){
     if(calcHex !== hash) return null;
     let user = JSON.parse(params.get("user")||"{}");
     if(!user.id) return null;
-    return user; // {id, first_name, username, ...}
+    return user;
   }catch(e){ return null; }
 }
-
-
-// === P6: Supabase helpers для блока и отзыва сессий ===
 async function sbRest(sbUrl, sbKey, method, table, query, body){
   if(!sbUrl || !sbKey) return null;
   try{
@@ -134,9 +122,6 @@ async function p6VerifyToken(token, sessionSecret, adminId, sbUrl, sbKey, envBlo
   if(revokedAt && ts < revokedAt) return {ok:false, error:"revoked", revoked:true, revoked_at: revokedAt, telegram_id: tid};
   return {ok:true, telegram_id: tid, ts: ts, is_admin: tid === String(adminId)};
 }
-
-
-// v52 NO DOUBLE RENAME + ADMIN LINK FIX: проверка что токен принадлежит именно тому Telegram ID, который сейчас в initData
 function rznExtractTgIdFromInitData(initData){
   try{
     if(!initData) return "";
@@ -147,14 +132,11 @@ function rznExtractTgIdFromInitData(initData){
     return String(j.id||"");
   }catch(e){ return ""; }
 }
-
 async function makeSessionToken(telegramId, sessionSecret){
   let payload = telegramId + "." + Math.floor(Date.now()/1000);
   let sig = await hmacSha256(new TextEncoder().encode(sessionSecret), payload);
   return payload + "." + toHex(sig).slice(0,32);
 }
-
-// v34 IMAGE CHECK: проверка что image_url - реально прямая ссылка на картинку
 function rznIsValidImageUrl(u){
   if(typeof u !== "string") return false;
   let s = u.trim();
@@ -168,37 +150,27 @@ function rznIsValidImageUrl(u){
     let urlObj = new URL(s);
     let path = urlObj.pathname.toLowerCase();
     let host = urlObj.hostname.toLowerCase();
-    // Supabase - доверенный, сайт грузит туда. Разрешаем и public, и sign (подписанные ссылки), любой формат
     if(host.endsWith(".supabase.co") || host === "supabase.co") return true;
     if(s.includes("/storage/v1/object/")) return true;
-    // Иначе нужен формат картинки. Разрешаем и heic - айфон фоткает в heic, сайт переименовывает в .jpg но контент может быть heic
     if(/\.(jpe?g|png|webp|gif|avif|heic|heif)$/.test(path)) return true;
     return false;
   }catch(e){ return false; }
 }
-
-// v52 NO DOUBLE RENAME + ADMIN LINK FIX: чистка био и описаний от скриптов/тегов. Только текст, без HTML.
 function rznSanitizeText(v, maxLen){
   try{
     let s = String(v||"");
     if(!s) return "";
-    // Убираем script/iframe/style целиком с содержимым
     s = s.replace(/<\s*(script|iframe|style|object|embed|form|link|meta)[^>]*>[\s\S]*?<\s*\/\s*\1\s*>/gi, "");
     s = s.replace(/<\s*(script|iframe|style|object|embed|form|link|meta)[^>]*\/?>/gi, "");
-    // Убираем все остальные теги
     s = s.replace(/<[^>]*>/g, "");
-    // Убираем javascript:/data:/vbscript: и on*=
     s = s.replace(/(javascript|data|vbscript)\s*:/gi, "");
     s = s.replace(/on\w+\s*=/gi, "");
-    // Убираем остатки угловых скобок и кавычек-ловушек
     s = s.replace(/[<>]/g, "");
     s = s.trim().slice(0, maxLen||500);
     return s;
   }catch(e){ return String(v||"").slice(0, maxLen||500); }
 }
-
 async function rznCheckImageContentType(u){
-  // Для Supabase вообще не делаем HEAD - там свои Content-Type, часто application/octet-stream, а файл при этом нормальный
   try{ let _h = new URL(u).hostname.toLowerCase(); if(_h.endsWith(".supabase.co") || u.includes("/storage/v1/object/")) return {ok:true, skipped:true}; }catch(e){}
   try{
     let ctrl = new AbortController();
@@ -212,7 +184,6 @@ async function rznCheckImageContentType(u){
     let ct = (r.headers.get("content-type")||"").toLowerCase().split(";")[0].trim();
     if(ct){
       if(ct === "image/svg+xml") return {ok:false, reason:"svg blocked"};
-      // application/octet-stream - не блокируем, многие хостинги так отдают картинки без Content-Type
       if(ct === "application/octet-stream" || ct === "binary/octet-stream") return {ok:true, skipped:true};
       if(!ct.startsWith("image/")) return {ok:false, reason:"not image: "+ct};
     }
@@ -225,7 +196,6 @@ async function rznCheckImageContentType(u){
     return {ok:true};
   }catch(e){ return {ok:true, skipped:true}; }
 }
-
 export default {
   async fetch(request, env, ctx){
     const BOT_TOKEN = env.BOT_TOKEN || "";
@@ -233,17 +203,10 @@ export default {
     const ADMIN_ID = String(env.ADMIN_TELEGRAM_ID || "");
     const WEBHOOK_SECRET = env.TELEGRAM_WEBHOOK_SECRET || env.WEBHOOK_SECRET || "";
     const SUPABASE_URL = env.SUPABASE_URL || env.SUPABASE_PROJECT_URL || env.SUPABASE_API_URL || env.SUPABASE_PROJECT || "";
-    // P6 FINAL: принимаем все варианты имени ключа - SERVICE_ROLE_KEY, SUPABASE_SERVICE_ROLE_KEY, SUPABASE_SERVICE_ROLE, SUPABASE_SERVICE_KEY
     const SUPABASE_SERVICE_KEY = env.SUPABASE_SERVICE_ROLE_KEY || env.SUPABASE_SERVICE_ROLE || env.SERVICE_ROLE_KEY || env.SUPABASE_SERVICE_KEY || env.SUPABASE_SERVICE || env.SERVICE_ROLE || "";
     const BLOCKED_IDS_ENV = (env.BLOCKED_TELEGRAM_IDS || "").split(",").map(s=>s.trim()).filter(Boolean);
-
     if(request.method === "OPTIONS") return new Response(null, {status:204, headers:{"Access-Control-Allow-Origin":"*", "Access-Control-Allow-Methods":"POST, GET, OPTIONS", "Access-Control-Allow-Headers":"Content-Type, Authorization", "Access-Control-Max-Age":"86400"}});
-
     const url = new URL(request.url);
-    // === v87.7: /set_webhook — поставить вебхук на этот воркер ===
-    // webhook_url был пустой, поэтому pre_checkout никуда не приходил и оплата отменялась.
-    // Открытие этой ссылки в браузере ставит вебхук на https://rzn-forwarder.wordunder3.workers.dev/
-    // Секрет берем из env WEBHOOK_SECRET, чтобы successful_payment проходил проверку секрета.
     if(url.pathname === "/set_webhook" && request.method === "GET"){
       try{
         const _hookUrl = "https://rzn-forwarder.wordunder3.workers.dev/";
@@ -251,31 +214,23 @@ export default {
         if(WEBHOOK_SECRET) _body.secret_token = WEBHOOK_SECRET;
         const _r = await fetch("https://api.telegram.org/bot"+BOT_TOKEN+"/setWebhook", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(_body)});
         const _j = await _r.json().catch(()=>({ok:false}));
-        return json({ok:true, worker:"v87.8", set_webhook_result: _j, webhook_url_set_to: _hookUrl, with_secret: !!WEBHOOK_SECRET, next_check: "/webhookinfo?x=127"});
+        return json({ok:true, worker:"v87.10", set_webhook_result: _j, webhook_url_set_to: _hookUrl, with_secret: !!WEBHOOK_SECRET, next_check: "/webhookinfo?x=127"});
       }catch(e){ return json({ok:false, error:String(e)}, 500); }
     }
-
-    // === v87.6: /webhookinfo — куда Telegram шлет pre_checkout ===
     if(url.pathname === "/webhookinfo" && request.method === "GET"){
       try{
         const _r = await fetch("https://api.telegram.org/bot"+BOT_TOKEN+"/getWebhookInfo");
         const _j = await _r.json().catch(()=>({ok:false}));
-        return json({ok:true, worker:"v87.8", webhook_url: _j.result ? _j.result.url : null, pending: _j.result ? _j.result.pending_update_count : null, last_error: _j.result ? (_j.result.last_error_message || null) : null, last_error_date: _j.result ? (_j.result.last_error_date || null) : null, max_connections: _j.result ? _j.result.max_connections : null, raw: _j});
+        return json({ok:true, worker:"v87.10", webhook_url: _j.result ? _j.result.url : null, pending: _j.result ? _j.result.pending_update_count : null, last_error: _j.result ? (_j.result.last_error_message || null) : null, last_error_date: _j.result ? (_j.result.last_error_date || null) : null, max_connections: _j.result ? _j.result.max_connections : null, raw: _j});
       }catch(e){ return json({ok:false, error:String(e)}, 500); }
     }
-
-    // === v87.5: /botinfo — какой бот реально стоит в BOT_TOKEN ===
     if(url.pathname === "/botinfo" && request.method === "GET"){
       try{
         const _r = await fetch("https://api.telegram.org/bot"+BOT_TOKEN+"/getMe");
         const _j = await _r.json().catch(()=>({ok:false}));
-        return json({ok:true, worker:"v87.8", bot_username: _j.result ? ("@"+_j.result.username) : null, bot_name: _j.result ? _j.result.first_name : null, bot_id: _j.result ? _j.result.id : null, telegram_ok: !!_j.ok, raw: _j});
+        return json({ok:true, worker:"v87.10", bot_username: _j.result ? ("@"+_j.result.username) : null, bot_name: _j.result ? _j.result.first_name : null, bot_id: _j.result ? _j.result.id : null, telegram_ok: !!_j.ok, raw: _j});
       }catch(e){ return json({ok:false, error:String(e)}, 500); }
     }
-
-    // === v87.4 FIX: pre_checkout — СРАЗУ ПОСЛЕ url, до всех роутов ===
-    // v87.3 падал с 1101, потому что проверка стояла ДО определения url.
-    // Здесь url уже есть. Telegram может слать pre_checkout на любой путь (/, /tonads...), поэтому отвечаем тут, клоном тела.
     const _apiTop = async (method, body) => {
       try{
         const _r = await fetch("https://api.telegram.org/bot"+BOT_TOKEN+"/"+method, {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(body)});
@@ -293,32 +248,21 @@ export default {
       }catch(e){}
     }
     if(url.pathname === "/version" && request.method === "GET"){
-      return json({ok:true, worker:"v87.8", stars_test:true, stars_price:1, stars_duration_hours:1, fix:"pre_checkout at TOP after url, any path"});
+      return json({ok:true, worker:"v87.10", stars_test:true, stars_price:1, stars_duration_hours:1, fix:"pre_checkout at TOP after url, any path + edit_post in admin_action"});
     }
-
-    // v26 ALIAS: /api/* -> legacy paths so site (legacy) and new code (api) both work
-    // /api/admin/block -> /block, /api/admin/unblock -> /unblock, /api/admin/kick -> /revoke
-    // /api/comments/create -> /comment, /api/reactions/toggle -> /react, /api/posts/create -> /create_post
-    // /api/profile/save -> /save_profile, /api/bookmarks/toggle -> /toggle_save, /api/comments/delete -> /delete_comment
     try{
       let _ap = url.pathname;
       let _map = {"/api/admin/block":"/block","/api/admin/unblock":"/unblock","/api/admin/kick":"/revoke","/api/admin/list_blocked":"/list_blocked","/api/check":"/check","/api/comments/create":"/comment","/api/comments/delete":"/delete_comment","/api/reactions/toggle":"/react","/api/likes/toggle":"/react","/api/posts/create":"/create_post","/api/profile/save":"/save_profile","/api/feed":"/feed","/api/bookmarks/toggle":"/toggle_save","/api/admin_action":"/admin_action"};
       if(_map[_ap]){ url.pathname = _map[_ap]; }
-      // generic /api/admin/* fallback: /api/admin/X -> /X if X is known legacy
       if(!_map[_ap] && _ap.startsWith("/api/")){
         let _tail = _ap.slice(5);
         if(["/block","/unblock","/revoke","/list_blocked","/check","/comment","/delete_comment","/react","/create_post","/save_profile","/toggle_save","/admin_action","/admin_audit","/backup","/backup_list","/restore_backup","/backup_photos","/feed"].includes(_tail)) url.pathname = _tail;
       }
     }catch(e){}
-    // FIX_SECURITY: без SESSION_SECRET - fail closed
     if((url.pathname === "/auth" || url.pathname === "/send") && !SESSION_SECRET){ return json({ok:false, error:"SESSION_SECRET not set"}, 500); }
-
-    // === /health - проверка переменных ===
     if((url.pathname === "/" || url.pathname === "/health") && request.method === "GET"){
-      return json({ok:true, version:"v87.9 AVATAR EFFECT STEP2 + STARS FIX PRE_CHECKOUT TOP + HASHTAGS + RENAME IDEMPOTENT + ADMIN LINK FIX + AUTO BACKUP + AUDIT LOG + ANTI-SPAM + FEED VIA WORKER + P8-C FIX2 + CORS* + 30DAYS", auth:"ready", has_admin: !!ADMIN_ID, has_supabase: !!(SUPABASE_URL && SUPABASE_SERVICE_KEY), has_supabase_url: !!SUPABASE_URL, has_service_key: !!SUPABASE_SERVICE_KEY, has_bot: !!BOT_TOKEN, has_session_secret: !!SESSION_SECRET});
+      return json({ok:true, version:"v87.10 EDIT_POST + AVATAR EFFECT STEP2 + STARS FIX PRE_CHECKOUT TOP + HASHTAGS + RENAME IDEMPOTENT + ADMIN LINK FIX + AUTO BACKUP + AUDIT LOG + ANTI-SPAM + FEED VIA WORKER + P8-C FIX2 + CORS* + 30DAYS", auth:"ready", has_admin: !!ADMIN_ID, has_supabase: !!(SUPABASE_URL && SUPABASE_SERVICE_KEY), has_supabase_url: !!SUPABASE_URL, has_service_key: !!SUPABASE_SERVICE_KEY, has_bot: !!BOT_TOKEN, has_session_secret: !!SESSION_SECRET});
     }
-
-    // === /auth - проверка Telegram initData, выдача session ===
     if(url.pathname === "/auth" && request.method === "POST"){
       try{
         let body = await request.json().catch(()=>({}));
@@ -328,22 +272,12 @@ export default {
         if(!rznRateLimit(_ip, 30, 60000)) return json({ok:false, error:"too many requests"}, 429);
         let user = await verifyInitData(initData, BOT_TOKEN);
         if(!user) return json({ok:false, error:"invalid initData"}, 401);
-        // P6: заблокированный не получает новую сессию
         let _blk = await p6IsBlocked(String(user.id), SUPABASE_URL, SUPABASE_SERVICE_KEY, BLOCKED_IDS_ENV);
         if(_blk.blocked) return json({ok:false, error:"blocked", blocked:true, reason: _blk.reason||"", telegram_id: String(user.id)}, 403);
         let token = await makeSessionToken(String(user.id), SESSION_SECRET);
         let isAdmin = String(user.id)===ADMIN_ID; return json({ok:true, telegram_id: String(user.id), first_name: user.first_name||"", username: user.username||"", is_admin: isAdmin, isAdmin: isAdmin, session_token: token, token: token});
       }catch(e){ return json({ok:false, error: String(e)}, 500); }
     }
-
-
-    // === v55 TONADS: /tonads - вебхук от TONAds, ДО проверки Telegram webhook secret ===
-    // TONAds присылает POST с JSON: {event_id, project_id, type/task_type/event, payload}
-    // payload = "<telegram_id>_<kind>" или "<telegram_id>_glow_<COLOR>", kind = daily | rename | glow
-    // Ответ всегда 200 + {title, text, link} — иначе TONAds будет ретраить. Награду выдаём только 1 раз.
-    // Проверка подписи: HMAC-SHA256(secret, rawBody) hex/base64, заголовки x-tonads-signature / x-signature / signature.
-    // Если заголовка подписи нет вообще (Check connection) — принимаем как проверку, награду не выдаём.
-    // Если заголовок есть, но не сошёлся — 401, награду не выдаём.
     if(url.pathname === "/tonads" && (request.method === "POST" || request.method === "GET")){
       try{
         const TONADS_SECRET = String(env.TONADS_WEBHOOK_SECRET || "");
@@ -355,10 +289,8 @@ export default {
         let rawBody = await request.text().catch(()=> "");
         let body = {};
         try{ body = rawBody ? JSON.parse(rawBody) : {}; }catch(e){ body = {}; }
-        // --- РЕАЛЬНЫЙ формат: {eventId, projectId, task_finish:{tgId,payload}} / task_payment ---
         let _taskFinish = body.task_finish || body.taskFinish || null;
         let _taskPayment = body.task_payment || body.taskPayment || null;
-        // task_payment — выплата нам, награду НЕ выдаём, просто 200 (TONAds ждёт 10 сек)
         if(_taskPayment){
           return json({ok:true, ignored:true, reason:"task_payment", title:"RZN WALLS", text:"Принято", link: TONADS_LINK});
         }
@@ -369,7 +301,6 @@ export default {
         if(_etype === "check" || _etype === "ping" || _etype === "test" || body.check === true || body.ping === true){
           return json({ok:true, check:"ok", title:"RZN WALLS — проверка", text:"Подключение работает", link: TONADS_LINK});
         }
-        // --- подпись: X-TonAds-Signature = "sha256=" + HMAC-SHA256(secret, rawBody) hex ---
         let _sigHeader = "";
         try{
           for(let _h of ["x-tonads-signature","x-tonads-sign","x-signature","signature","x-tonads-sig","tonads-signature"]){
@@ -391,14 +322,11 @@ export default {
           }catch(e){}
           if(!_okSig) return json({ok:false, error:"bad tonads signature"}, 401);
         }
-        // --- projectId: верхний уровень, не внутри task_finish ---
         let _proj = String(body.projectId || body.project_id || body.project || body.p || (_taskFinish && _taskFinish.projectId) || "");
         if(_proj && _proj !== TONADS_PROJECT && _proj !== ("p"+TONADS_PROJECT)){
           return json({ok:false, error:"bad project_id"}, 403);
         }
-        // --- eventId: верхний уровень, camelCase ---
         let _eventId = String(body.eventId || body.event_id || body.eventID || body.id || body.delivery_id || request.headers.get("x-tonads-event-id") || "");
-        // --- tgId + payload: внутри task_finish ---
         let _tgId = "";
         let _payload = "";
         if(_taskFinish && typeof _taskFinish === "object"){
@@ -407,29 +335,21 @@ export default {
         }
         if(!_payload) _payload = String(body.payload || (body.data && body.data.payload) || body.startapp || body.start_param || body.startParam || "");
         if(!_tgId) _tgId = String(body.tgId || body.tg_id || body.telegram_id || "");
-        // --- Check: пробный task_finish с Telegram ID владельца, payload пустой/test ---
         if(!_payload || _payload === "test" || _payload === "check" || _payload === "ping"){
           return json({ok:true, check:"ok", title:"RZN WALLS — проверка", text:"Подключение работает", link: TONADS_LINK});
         }
-        // payload = "123456_daily" / "123456_rename" / "123456_glow_JADE" / "123456" (без вида = daily) / "user-42" (старый пример, не наш)
         let _parts = _payload.split("_");
         let _tid = String(_parts[0] || "").trim();
         let _kind = String(_parts[1] || "").trim().toLowerCase();
         let _glowColor = String(_parts[2] || "").trim().toUpperCase();
-        // если payload без вида (просто Telegram ID) — считаем daily, tgId как подстраховка
         if(!_kind){
           if(/^\d+$/.test(_tid)) _kind = "daily";
           else if(/^\d+$/.test(_tgId)){ _tid = _tgId; _kind = "daily"; }
         }
-        // если в payload не цифры, а в tgId цифры — берём tgId (TONAds всегда шлёт tgId)
         if(!/^\d+$/.test(_tid) && /^\d+$/.test(_tgId)) _tid = _tgId;
         if(!/^\d+$/.test(_tid) || ["daily","rename","glow"].indexOf(_kind) === -1){
           return json({ok:false, error:"bad payload", payload:_payload, tgId:_tgId}, 400);
         }
-        // === v87.8 TEST: СВЕЧЕНИЕ ТОЛЬКО ЗА ЗВЁЗДЫ ДЛЯ ВСЕХ ===
-        // На время теста отключаем свечение за рекламу для всех, включая админа.
-        // Потом, после теста, админу вернём бесплатно без звёзд (держим в уме).
-        // daily (+10 XP) и rename (+1 переименование) за рекламу остаются как были.
         if(_kind === "glow"){
           return json({ok:true, glow_stars_only:true, granted:false, title:"Свечение только за звёзды", text:"Свечение теперь только за 1 звезду в Магазине", link: TONADS_LINK});
         }
@@ -475,17 +395,8 @@ export default {
           if(!_up2 || !_up2.ok) return json({ok:false, error:"rename reset failed"}, 500);
           _title = "+1 переименование";
           _text = "Можешь переименоваться ещё раз сегодня";
-        } else if(_kind === "glow"){ // v87.8: сюда не доходим, заблокировано выше, оставлено на память
+        } else if(_kind === "glow"){
           return json({ok:true, glow_stars_only:true, granted:false, title:"Свечение только за звёзды", text:"Свечение теперь только за 1 звезду в Магазине", link: TONADS_LINK});
-        } else if(false && _kind === "glow"){
-          let _allowed = ["JADE","GREY","UMBRELLA","SANGRIA","TAFFY"];
-          let _col = _allowed.indexOf(_glowColor) !== -1 ? _glowColor : (String(_prof.glow_color || "JADE").toUpperCase() || "JADE");
-          if(_allowed.indexOf(_col) === -1) _col = "JADE";
-          let _until = new Date(Date.now() + 24*3600*1000).toISOString();
-          let _up3 = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "profiles", "id=eq."+encodeURIComponent(String(_prof.id)), {glow_until: _until, glow_color: _col});
-          if(!_up3 || !_up3.ok) return json({ok:false, error:"glow update failed"}, 500);
-          _title = "Свечение на 24ч";
-          _text = "Свечение " + _col + " включено на 24 часа";
         }
         let _ins = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "POST", "tonads_events", "", {event_id: _eventId, telegram_id: _tid, kind: _kind, payload: _payload});
         if(!_ins || !_ins.ok){
@@ -498,8 +409,6 @@ export default {
         return json({ok:true, granted:true, kind:_kind, telegram_id:_tid, title:_title, text:_text, link: TONADS_LINK});
       }catch(e){ return json({ok:false, error: String(e)}, 500); }
     }
-
-    // === v55 TONADS: /tonads_status - что уже забрано сегодня, для сайта ===
     if(url.pathname === "/tonads_status" && (request.method === "POST" || request.method === "GET")){
       try{
         let auth = request.headers.get("Authorization") || "";
@@ -531,12 +440,7 @@ export default {
         return json(_out);
       }catch(e){ return json({ok:false, error: String(e)}, 500); }
     }
-
-
-    // === v87.8 STARS FIX PRE_CHECKOUT TOP: /stars_create_invoice + /stars_status ===
-    // ТЕСТ: всё 1 ⭐, всё на 1 час. Боевое потом: glow 1⭐/24ч, boost 10⭐/24ч, title 100⭐/30д, cover 20⭐/30д
-    // Переключатель: STARS_TEST_MODE = true // v87.1: тест 1⭐/1ч, боевое потом false -> тест, false -> боевое. Цены/длительности только тут.
-    const STARS_TEST_MODE = true // v87.1: тест 1⭐/1ч, боевое потом false;
+    const STARS_TEST_MODE = true;
     function starsCfg(_prod){
       if(STARS_TEST_MODE) return {price:1, durationMs: 1*3600*1000};
       if(_prod === "glow") return {price:1, durationMs: 24*3600*1000};
@@ -585,7 +489,6 @@ export default {
           let _allowedGlow = ["JADE","GREY","UMBRELLA","SANGRIA","TAFFY","D4FF00"];
           if(_allowedGlow.indexOf(glowColor) === -1) glowColor = "JADE";
         }
-        // для boost проверяем что пост свой
         if(product === "boost"){
           try{
             let _prof = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "profiles", "telegram_id=eq."+encodeURIComponent(tid)+"&select=name&limit=1");
@@ -595,13 +498,11 @@ export default {
             if(_myName && String(_post.data[0].author_name||"") !== _myName && !v.is_admin) return json({ok:false, error:"not your post"}, 403);
           }catch(e){}
         }
-        // payload короткий, все детали храним в stars_payments по payload
         let _rand = "";
         try{ let _arr = new Uint8Array(9); crypto.getRandomValues(_arr); _rand = Array.from(_arr).map(x=>("0"+x.toString(36)).slice(-2)).join("").replace(/[^a-z0-9]/g,"").slice(0,12); }catch(e){ _rand = String(Date.now()).slice(-10) + String(Math.floor(Math.random()*9999)); }
         let payload = "stars_" + _rand;
         let _ins = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "POST", "stars_payments", "", {telegram_id: tid, product: product, stars: cfg.price, invoice_payload: payload, post_id: postId || null, title_text: titleText || null, glow_color: glowColor || null, cover_url: coverUrl || null, status: "pending"});
         if(!_ins || !_ins.ok) return json({ok:false, error:"stars_payments insert failed, run STARS_v87.sql"}, 500);
-        // createInvoiceLink у Bot API
         let _invRes = await fetch("https://api.telegram.org/bot"+BOT_TOKEN+"/createInvoiceLink", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({title: starsTitleFor(product), description: starsDescFor(product), payload: payload, currency: "XTR", prices: [{label: starsTitleFor(product), amount: cfg.price}]})});
         let _invTxt = await _invRes.text();
         let _inv = null; try{ _inv = JSON.parse(_invTxt); }catch(e){}
@@ -645,8 +546,6 @@ export default {
         return json(_out);
       }catch(e){ return json({ok:false, error: String(e)}, 500); }
     }
-
-    // === P6: /check - проверка живой сессии (блок / отзыв / просрочка) ===
     if(url.pathname === "/check" && request.method === "POST"){
       try{
         let auth = request.headers.get("Authorization") || "";
@@ -659,9 +558,6 @@ export default {
         return json({ok:true, telegram_id: v.telegram_id, is_admin: v.is_admin, isAdmin: v.is_admin, ts: v.ts});
       }catch(e){ return json({ok:false, error: String(e)}, 500); }
     }
-
-
-    // === v48: /ensure_profile - профиль ТОЛЬКО по Telegram ID, как колокольчик. Никогда по имени. ===
     if(url.pathname === "/ensure_profile" && request.method === "POST"){
       try{
         let auth = request.headers.get("Authorization") || "";
@@ -673,12 +569,11 @@ export default {
         if(!v.ok) return json({ok:false, error: v.error||"invalid", blocked: !!v.blocked, revoked: !!v.revoked}, 401);
         if(!SUPABASE_URL || !SUPABASE_SERVICE_KEY) return json({ok:false, error:"SUPABASE_URL / SERVICE_ROLE_KEY not set"}, 500);
         let tid = String(v.telegram_id);
-        // Ищем ТОЛЬКО по telegram_id
         let g = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "profiles", "telegram_id=eq."+encodeURIComponent(tid)+"&select=*&limit=1");
         if(g && g.ok && Array.isArray(g.data) && g.data.length){
           return json({ok:true, profile: g.data[0], telegram_id: tid, created: false});
         }
-        // v48 MIGRATION: если по ID нет, но клиент прислал old_name (имя из старого localStorage) и тот профиль без telegram_id - привязываем ЕГО, а не создаём новый пустой Bttn. Это одноразовая миграция для старых профилей без ID.
+        let firstName = String(body.first_name || body.firstName || "").trim().slice(0,50) || "Гость";
         try{
           let oldName = String(body.old_name || body.oldName || "").trim().slice(0,50);
           if(oldName && oldName!=="Гость" && oldName!==firstName){
@@ -695,9 +590,6 @@ export default {
             }
           }
         }catch(e){}
-        // Нет профиля по ID - создаём новый, НЕ привязываем чужой по имени
-        let firstName = String(body.first_name || body.firstName || "").trim().slice(0,50) || "Гость";
-        // Уникальное имя: если имя занято - добавляем # + последние 4 цифры ID, чтобы не слиться с чужим профилем
         let baseName = firstName;
         let tryName = baseName;
         for(let i=0;i<5;i++){
@@ -710,7 +602,6 @@ export default {
         if(ins && ins.ok && Array.isArray(ins.data) && ins.data.length){
           return json({ok:true, profile: ins.data[0], telegram_id: tid, created: true});
         }
-        // Если insert не вернул строку (PostgREST без return) - читаем заново
         let g2 = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "profiles", "telegram_id=eq."+encodeURIComponent(tid)+"&select=*&limit=1");
         if(g2 && g2.ok && Array.isArray(g2.data) && g2.data.length){
           return json({ok:true, profile: g2.data[0], telegram_id: tid, created: true});
@@ -718,8 +609,6 @@ export default {
         return json({ok:false, error:"ensure_profile failed"}, 500);
       }catch(e){ return json({ok:false, error: String(e)}, 500); }
     }
-
-    // === v48: /my_profile - отдать свой профиль только по токену (по ID), без имени ===
     if(url.pathname === "/my_profile" && (request.method === "GET" || request.method === "POST")){
       try{
         let auth = request.headers.get("Authorization") || "";
@@ -733,8 +622,6 @@ export default {
         return json({ok:false, error:"no profile"}, 404);
       }catch(e){ return json({ok:false, error: String(e)}, 500); }
     }
-
-    // === v29: /admin_audit - журнал админа, только админ, последние 100 ===
     if((url.pathname === "/admin_audit") && (request.method === "GET" || request.method === "POST")){
       try{
         let auth = request.headers.get("Authorization") || "";
@@ -748,7 +635,6 @@ export default {
         return json({ok:true, logs: res.data||[]});
       }catch(e){ return json({ok:false, error: String(e)}, 500); }
     }
-    // === v30: /backup + /backup_list - снимок базы, только админ ===
     if((url.pathname === "/backup" || url.pathname === "/backup_list") && (request.method === "GET" || request.method === "POST")){
       try{
         let auth = request.headers.get("Authorization") || "";
@@ -762,7 +648,6 @@ export default {
           if(!res || !res.ok) return json({ok:false, error:"backup_list failed"}, 500);
           return json({ok:true, backups: res.data||[]});
         }
-        // /backup - читаем главные таблицы и кладём один снимок
         let body = await request.json().catch(()=>({}));
         let kind = String(body.kind||"manual").slice(0,20);
         async function _get(table, sel, limit){ try{ let r = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", table, "select="+encodeURIComponent(sel)+"&limit="+limit); if(r && r.ok && Array.isArray(r.data)) return r.data; }catch(e){} return []; }
@@ -780,8 +665,6 @@ export default {
         return json({ok:true, action:"backup", kind, counts, backup_id: (ins.data && ins.data[0] && ins.data[0].id) || null});
       }catch(e){ return json({ok:false, error: String(e)}, 500); }
     }
-
-    // === v48: /restore_backup - вернуть удалённое из снимка, только админ, без удаления нового ===
     if(url.pathname === "/restore_backup" && request.method === "POST"){
       try{
         let auth = request.headers.get("Authorization") || "";
@@ -802,7 +685,6 @@ export default {
         async function _restoreMissing(table, rows){
           if(!Array.isArray(rows) || !rows.length){ restored[table]=0; return; }
           let total=0;
-          // v48: чанки по 20, каждая ошибка чанка не роняет весь запрос - иначе Load failed
           for(let i=0;i<rows.length;i+=20){
             let chunk = rows.slice(i,i+50).filter(r=>r && r.id);
             if(!chunk.length) continue;
@@ -816,7 +698,6 @@ export default {
           }
           restored[table]=total;
         }
-        // v48 LIGHT: сначала профили+посты (главное), комменты/лайки - только если их мало, иначе пропускаем чтобы не было Load failed
         await _restoreMissing("profiles", snap.profiles);
         await _restoreMissing("posts", snap.posts);
         if(Array.isArray(snap.comments) && snap.comments.length <= 100) await _restoreMissing("comments", snap.comments); else restored["comments"]="skipped_large";
@@ -826,11 +707,6 @@ export default {
         return json({ok:true, action:"restore_backup", backup_id: backupId, restored, note:"Вернулись только удалённые. Новые данные не удалялись."});
       }catch(e){ return json({ok:false, error: String(e)}, 500); }
     }
-
-
-    // === v48: /backup_photos - манифест фото, только админ ===
-    // Полную копию 157 фото в одном запросе воркер не вытянет (таймаут), поэтому сохраняем манифест всех URL + список файлов в Storage.
-    // По манифесту всегда можно скачать все фото заново из Storage.
     if(url.pathname === "/backup_photos" && request.method === "POST"){
       try{
         let auth = request.headers.get("Authorization") || "";
@@ -846,7 +722,6 @@ export default {
         let urls = [];
         posts.forEach(p=>{ if(p.image_url) urls.push({post_id: p.id, tag: p.tag_name||"", url: p.image_url}); });
         profiles.forEach(p=>{ if(p.cover_url) urls.push({profile_id: p.id, name: p.name||"", url: p.cover_url, is_cover: true}); });
-        // Уникальные URL
         let seen = new Set(); let uniq = [];
         urls.forEach(u=>{ if(!seen.has(u.url)){ seen.add(u.url); uniq.push(u); } });
         let data = {kind:"photos_manifest", urls: uniq, posts_count: posts.length, profiles_count: profiles.length, bucket: "Graffiti", note: "Манифест URL фото. Сами файлы живут в Supabase Storage bucket Graffiti. По этому списку их можно скачать заново."};
@@ -857,8 +732,6 @@ export default {
         return json({ok:true, action:"backup_photos", backup_id: (ins.data && ins.data[0] && ins.data[0].id) || null, counts, note: "Сохранён манифест фото. Сами файлы в Storage bucket Graffiti."});
       }catch(e){ return json({ok:false, error: String(e)}, 500); }
     }
-
-    // === P6: /block, /unblock, /revoke, /list_blocked - только админ ===
     if((url.pathname === "/block" || url.pathname === "/unblock" || url.pathname === "/revoke" || url.pathname === "/list_blocked") && request.method === "POST"){
       try{
         let auth = request.headers.get("Authorization") || "";
@@ -882,7 +755,6 @@ export default {
         if(!SUPABASE_URL || !SUPABASE_SERVICE_KEY) return json({ok:false, error:"SUPABASE_URL / SERVICE_ROLE_KEY not set in Worker. Добавь в Cloudflare -> Workers -> rzn-forwarder -> Settings -> Variables: SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY (или SERVICE_ROLE_KEY) и сделай Redeploy."}, 500);
         if(url.pathname === "/block"){
           let reason = String(body.reason || "blocked by admin");
-          // FIX P6-2: проверяем, что запись реально создалась, иначе был ложный успех
           let r1 = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "POST", "blocked_users", "on_conflict=telegram_id", {telegram_id: targetId, reason: reason, blocked_by: v.telegram_id, blocked_by_telegram_id: v.telegram_id});
           if(!r1 || !r1.ok){
             return json({ok:false, error:"Supabase blocked_users insert failed: " + JSON.stringify(r1 && (r1.data||r1.error||r1.status) || "no response") + ". Проверь: 1) FIX_SECURITY_P6.sql запущен в Supabase, 2) SUPABASE_URL оканчивается на .supabase.co, 3) SERVICE_ROLE_KEY правильный."}, 500);
@@ -910,8 +782,6 @@ export default {
         return json({ok:false, error:"unknown"}, 400);
       }catch(e){ return json({ok:false, error: String(e)}, 500); }
     }
-
-    // === P8: /admin_action - все админ-действия только через воркер, не напрямую в базу ===
     if(url.pathname === "/admin_action" && request.method === "POST"){
       try{
         let auth = request.headers.get("Authorization") || "";
@@ -933,6 +803,45 @@ export default {
           if(!r || !r.ok) return json({ok:false, error:"approve failed: "+JSON.stringify(r && (r.data||r.error) || "")}, 500);
           await audit("approve_post","post",postId,"",{via:"worker"});
           return json({ok:true, action:"approve_post", post_id: postId});
+        }
+        if(action === "edit_post"){
+          if(!postId) return json({ok:false, error:"no post_id"}, 400);
+          let _fields = {};
+          let _has = false;
+          if(body.tag_name !== undefined){ _fields.tag_name = String(body.tag_name||"").trim().slice(0,100); _has = true; }
+          if(body.description !== undefined){ _fields.description = String(body.description||"").trim().slice(0,500); _has = true; }
+          if(body.district !== undefined){ _fields.district = String(body.district||"").trim().slice(0,50); _has = true; }
+          if(body.crew_name !== undefined){ _fields.crew_name = String(body.crew_name||"").trim().slice(0,50).toUpperCase() || null; _has = true; }
+          if(body.writer_name !== undefined){ _fields.writer_name = String(body.writer_name||"").trim().slice(0,50) || null; _has = true; }
+          if(body.spot_type !== undefined){ _fields.spot_type = String(body.spot_type||"").trim().slice(0,30) || null; _has = true; }
+          if(body.image_url !== undefined){
+            let _img = String(body.image_url||"").trim();
+            if(!_img) return json({ok:false, error:"empty image_url"}, 400);
+            if(!rznIsValidImageUrl(_img)) return json({ok:false, error:"bad image_url"}, 400);
+            try{ let _c = await rznCheckImageContentType(_img); if(!_c.ok) return json({ok:false, error:"bad image_url - по ссылке не картинка"}, 400); }catch(e){}
+            _fields.image_url = _img; _has = true;
+          }
+          if(!_has) return json({ok:false, error:"nothing to update"}, 400);
+          if(_fields.tag_name !== undefined && !_fields.tag_name) return json({ok:false, error:"no tag"}, 400);
+          let r = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "posts", "id=eq."+encodeURIComponent(postId), _fields);
+          if(!r || !r.ok){
+            let _msg = JSON.stringify(r && (r.data||r.error) || "");
+            if(_msg.includes("crew_name") || _msg.includes("writer_name") || _msg.includes("spot_type")){
+              let _f2 = {};
+              if(_fields.tag_name !== undefined) _f2.tag_name = _fields.tag_name;
+              if(_fields.description !== undefined) _f2.description = _fields.description;
+              if(_fields.district !== undefined) _f2.district = _fields.district;
+              if(_fields.image_url !== undefined) _f2.image_url = _fields.image_url;
+              if(_fields.crew_name) _f2.tag_name = (_fields.crew_name + " • " + (_fields.writer_name ? _fields.writer_name + " • " : "") + (_f2.tag_name||"")).slice(0,100);
+              let r2 = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "posts", "id=eq."+encodeURIComponent(postId), _f2);
+              if(!r2 || !r2.ok) return json({ok:false, error:"edit_post failed: "+_msg}, 500);
+              await audit("edit_post","post",postId,"",{via:"worker", fields:Object.keys(_f2), fallback:"no crew columns"});
+              return json({ok:true, action:"edit_post", post_id: postId, fallback:"no crew columns"});
+            }
+            return json({ok:false, error:"edit_post failed: "+_msg}, 500);
+          }
+          await audit("edit_post","post",postId,"",{via:"worker", fields:Object.keys(_fields)});
+          return json({ok:true, action:"edit_post", post_id: postId});
         }
         if(action === "delete_post"){
           if(!postId) return json({ok:false, error:"no post_id"}, 400);
@@ -987,7 +896,6 @@ export default {
         return json({ok:false, error:"unknown action: "+action}, 400);
       }catch(e){ return json({ok:false, error: String(e)}, 500); }
     }
-    // === P8-B1: /react, /comment, /delete_comment - лайки и комменты только через воркер (с fallback на сайте) ===
     if((url.pathname === "/react" || url.pathname === "/comment" || url.pathname === "/delete_comment") && request.method === "POST"){
       try{
         let auth = request.headers.get("Authorization") || "";
@@ -996,8 +904,6 @@ export default {
         if(!v.ok) return json({ok:false, error: v.error||"invalid", blocked: !!v.blocked, revoked: !!v.revoked}, 401);
         if(!SUPABASE_URL || !SUPABASE_SERVICE_KEY) return json({ok:false, error:"SUPABASE_URL / SERVICE_ROLE_KEY not set"}, 500);
         let body = await request.json().catch(()=>({}));
-        // Имя берём из сайта (myName) — чтобы лайк/коммент не "пропадал" после перезагрузки.
-        // Воркер всё равно проверяет токен и блок, а profName используем только как fallback.
         let profName = "";
         try{
           let g = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "profiles", "telegram_id=eq."+encodeURIComponent(v.telegram_id)+"&select=name&limit=1");
@@ -1007,19 +913,15 @@ export default {
         let userName = fallbackName || profName;
         if(!userName) return json({ok:false, error:"no profile name - выбери ник в профиле"}, 400);
         if(userName === "Гость") return json({ok:false, error:"guest not allowed"}, 400);
-        // Хелпер: найти Telegram ID владельца поста по author_id или по имени
         async function resolveOwnerId(post){
           try{
             if(!post) return {id:"", name:""};
             let ownerName = String(post.author_name||"");
-            // Если author_id уже похож на Telegram ID (только цифры) — берём его
             if(post.author_id && /^\d+$/.test(String(post.author_id))) return {id: String(post.author_id), name: ownerName};
-            // Иначе ищем профиль по имени
             if(ownerName){
               let g = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "profiles", "name=eq."+encodeURIComponent(ownerName)+"&select=telegram_id,name&limit=1");
               if(g && g.ok && Array.isArray(g.data) && g.data.length && g.data[0].telegram_id) return {id: String(g.data[0].telegram_id), name: ownerName};
             }
-            // Fallback: если author_id есть, но не цифры (dev_...) — пробуем найти профиль по telegram_id
             if(post.author_id){
               let g2 = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "profiles", "telegram_id=eq."+encodeURIComponent(String(post.author_id))+"&select=telegram_id,name&limit=1");
               if(g2 && g2.ok && Array.isArray(g2.data) && g2.data.length) return {id: String(g2.data[0].telegram_id), name: String(g2.data[0].name||ownerName)};
@@ -1030,7 +932,6 @@ export default {
         async function sendBellNotif(ownerId, ownerName, type, postId, commentId, text){
           try{
             if(!ownerId) return;
-            // Не шлём самому себе, если совпали И ID, И ник (BELL-3). Если ник другой — это тест с другим ником, шлём.
             if(String(ownerId)===String(v.telegram_id) && (!ownerName || ownerName===userName)) return;
             let payload = {user_id: String(ownerId), recipient_tg_id: String(ownerId), recipient_name: ownerName||userName||"Гость", actor_id: String(v.telegram_id), actor_tg_id: String(v.telegram_id), actor_name: userName, type: type, post_id: postId?String(postId):null, comment_id: commentId?String(commentId):null, text: String(text||"").slice(0,500), is_read: false};
             await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "POST", "notifications", "", payload);
@@ -1040,9 +941,7 @@ export default {
           let postId = String(body.post_id||body.pid||"").trim();
           let type = String(body.type||"").trim().slice(0,10);
           if(!postId || !type) return json({ok:false, error:"no post_id/type"}, 400);
-          // ANTI-SPAM v28: лайк - не чаще 1 раза в 2 сек, админ без лимита
           if(!v.is_admin){ try{ let _nowR = Date.now(); let _lastR = _spamReactMap.get(String(v.telegram_id)) || 0; if(_nowR - _lastR < 2000){ return json({ok:false, error:"too fast - подожди 2 сек", retry_after: Math.ceil((2000 - (_nowR - _lastR))/1000)}, 429); } _spamReactMap.set(String(v.telegram_id), _nowR); }catch(e){} }
-          // Проверить, есть ли уже такой лайк
           let ex = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "reactions", "post_id=eq."+encodeURIComponent(postId)+"&user_id=eq."+encodeURIComponent(userName)+"&type=eq."+encodeURIComponent(type)+"&select=id&limit=1");
           if(ex && ex.ok && Array.isArray(ex.data) && ex.data.length){
             let del = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "DELETE", "reactions", "id=eq."+encodeURIComponent(String(ex.data[0].id)));
@@ -1050,11 +949,9 @@ export default {
           } else {
             let ins = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "POST", "reactions", "", {post_id: postId, user_id: userName, type: type, created_at: new Date().toISOString()});
             if(!ins || !ins.ok){
-              // Если нет колонки created_at - пробуем без неё
               let ins2 = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "POST", "reactions", "", {post_id: postId, user_id: userName, type: type});
               if(!ins2 || !ins2.ok) return json({ok:false, error:"react insert failed"}, 500);
             }
-            // Воркер сам шлёт уведомление владельцу поста (фикс колокольчика админа)
             try{
               let pg = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "posts", "id=eq."+encodeURIComponent(postId)+"&select=author_id,author_name&limit=1");
               let postRow = (pg && pg.ok && Array.isArray(pg.data) && pg.data[0]) ? pg.data[0] : null;
@@ -1070,24 +967,20 @@ export default {
           if(!postId) return json({ok:false, error:"no post_id"}, 400);
           if(!text) return json({ok:false, error:"empty text"}, 400);
           if(text.includes("<script") || text.includes("javascript:")) return json({ok:false, error:"bad text"}, 400);
-          // ANTI-SPAM v28: коммент - не чаще 1 раза в 10 сек, не больше 100 в сутки, нет дублей за 5 мин, админ без лимита
           if(!v.is_admin){ try{ let _nowC = Date.now(); let _lastC = _spamCommentMap.get(String(v.telegram_id)) || 0; if(_nowC - _lastC < 10000){ return json({ok:false, error:"too fast - подожди 10 сек", retry_after: Math.ceil((10000 - (_nowC - _lastC))/1000)}, 429); } let _hist = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "comments", "author_name=eq."+encodeURIComponent(userName)+"&select=created_at,text,post_id&order=created_at.desc&limit=5"); if(_hist && _hist.ok && Array.isArray(_hist.data) && _hist.data.length){ let _lastRow = _hist.data[0]; if(_lastRow && _lastRow.created_at){ let _lastTs = new Date(_lastRow.created_at).getTime(); if(!isNaN(_lastTs) && _nowC - _lastTs < 10000){ return json({ok:false, error:"too fast - подожди 10 сек", retry_after: Math.ceil((10000 - (_nowC - _lastTs))/1000)}, 429); } } for(let _r of _hist.data){ if(_r && _r.text === text && String(_r.post_id) === String(postId) && _r.created_at){ let _ts = new Date(_r.created_at).getTime(); if(!isNaN(_ts) && _nowC - _ts < 300000){ return json({ok:false, error:"duplicate - такой коммент уже есть"}, 429); } } } } let _today = new Date(); _today.setHours(0,0,0,0); let _cnt = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "comments", "author_name=eq."+encodeURIComponent(userName)+"&created_at=gte."+encodeURIComponent(_today.toISOString())+"&select=id&limit=1000"); if(_cnt && _cnt.ok && Array.isArray(_cnt.data) && _cnt.data.length >= 100){ return json({ok:false, error:"limit - 100 комментов в сутки, лимит на сегодня исчерпан"}, 429); } _spamCommentMap.set(String(v.telegram_id), _nowC); }catch(e){ if(e && e.status) return e; } }
           let payload = {post_id: postId, author_name: userName, text: text, is_approved: true};
           if(body.parent_id) payload.parent_id = String(body.parent_id);
           let ins = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "POST", "comments", "", payload);
           if(!ins || !ins.ok){
-            // Если нет parent_id - пробуем без него
             delete payload.parent_id;
             let ins2 = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "POST", "comments", "", payload);
             if(!ins2 || !ins2.ok) return json({ok:false, error:"comment insert failed: "+JSON.stringify(ins && ins.data || "")}, 500);
             ins = ins2;
           }
           let row = (ins.data && Array.isArray(ins.data) && ins.data[0]) ? ins.data[0] : (ins.data||{});
-          // Воркер сам шлёт уведомление (фикс колокольчика админа)
           try{
             let commentId = row && row.id ? String(row.id) : null;
             if(payload.parent_id){
-              // Ответ: уведомляем автора родительского коммента
               let cg = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "comments", "id=eq."+encodeURIComponent(String(payload.parent_id))+"&select=author_name,author_id&limit=1");
               let parent = (cg && cg.ok && Array.isArray(cg.data) && cg.data[0]) ? cg.data[0] : null;
               if(parent){
@@ -1122,11 +1015,8 @@ export default {
         return json({ok:false, error:"unknown"}, 400);
       }catch(e){ return json({ok:false, error: String(e)}, 500); }
     }
-
-    // === v27: /feed - лента через воркер, телефон не трогает supabase.co напрямую (он заблокирован) ===
     if(url.pathname === "/feed" && request.method === "POST"){
-    // v48: лимит /feed 60 запросов в минуту с одного IP
-    { let _ip = rznGetIP(request); if(!rznIPRateLimit(_rlFeedMap, _ip, 60, 60*1000)) return json({error:"too_many_requests", message:"Слишком много запросов, подожди минуту"}, 429); }
+      { let _ip = rznGetIP(request); if(!rznIPRateLimit(_rlFeedMap, _ip, 60, 60*1000)) return json({error:"too_many_requests", message:"Слишком много запросов, подожди минуту"}, 429); }
       try{
         let auth = request.headers.get("Authorization") || "";
         let token = auth.startsWith("Bearer ") ? auth.slice(7) : "";
@@ -1140,7 +1030,6 @@ export default {
         }
         if(!SUPABASE_URL || !SUPABASE_SERVICE_KEY) return json({ok:false, error:"SUPABASE_URL / SERVICE_ROLE_KEY not set"}, 500);
         let clientName = String(body.author_name || body.user_name || "").trim().slice(0,50);
-        // Параллельно тянем всё, что нужно ленте
         let results = await Promise.allSettled([
           sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "profiles", "select=*&limit=500"),
           sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "posts", "select=*&order=created_at.desc&limit=200"),
@@ -1158,10 +1047,8 @@ export default {
         return json({ok:true, profiles: profiles, posts: posts, comments: comments, reactions: reactions, saves: saves, pendCount: pendArr.length, is_admin: isAdmin});
       }catch(e){ return json({ok:false, error: String(e)}, 500); }
     }
-    // === P8-B2: /create_post - создание постов только через воркер ===
     if(url.pathname === "/create_post" && request.method === "POST"){
-    // v48: лимит /create_post 10 в минуту с одного IP + дневной лимит 30 уже есть в БД
-    { let _ip2 = rznGetIP(request); if(!rznIPRateLimit(_rlCreateMap, _ip2, 10, 60*1000)) return json({error:"too_many_requests", message:"Слишком часто публикуешь, подожди минуту"}, 429); }
+      { let _ip2 = rznGetIP(request); if(!rznIPRateLimit(_rlCreateMap, _ip2, 10, 60*1000)) return json({error:"too_many_requests", message:"Слишком часто публикуешь, подожди минуту"}, 429); }
       try{
         let auth = request.headers.get("Authorization") || "";
         let token = auth.startsWith("Bearer ") ? auth.slice(7) : "";
@@ -1188,7 +1075,6 @@ export default {
         if(!tag) return json({ok:false, error:"no tag"}, 400);
         if(!rznIsValidImageUrl(img)) return json({ok:false, error:"bad image_url - нужна прямая ссылка https:// на картинку .jpg/.png/.webp/.gif"}, 400);
         try{ let _chk = await rznCheckImageContentType(img); if(!_chk.ok) return json({ok:false, error:"bad image_url - по ссылке не картинка"}, 400); }catch(e){}
-        // Анти-спам: 5 постов за 24 часа, админу без лимита
         if(!v.is_admin){
           try{
             let since = new Date(Date.now()-24*3600*1000).toISOString();
@@ -1202,14 +1088,12 @@ export default {
         let ins = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "POST", "posts", "", payload);
         if(!ins || !ins.ok){
           let msg = JSON.stringify(ins && ins.data || "");
-          // Если нет spot_type - пробуем без него
           if(msg.includes("spot_type")){
             delete payload.spot_type;
             payload.description = (payload.description||"") + (spot ? " ["+spot+"]" : "");
             ins = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "POST", "posts", "", payload);
             msg = JSON.stringify(ins && ins.data || "");
           }
-          // Если нет crew/writer - пробуем без них, склеиваем в tag_name как раньше
           if((!ins || !ins.ok) && (msg.includes("crew_name") || msg.includes("writer_name"))){
             let tag2 = (crew?crew+" • ":"") + (writer?writer+" • ":"") + tag;
             delete payload.crew_name; delete payload.writer_name;
@@ -1222,7 +1106,6 @@ export default {
         return json({ok:true, action:"create_post", post: row, approved: approved});
       }catch(e){ return json({ok:false, error: String(e)}, 500); }
     }
-    // === v106 STEP 2: /save_avatar_effect — только эффект авы, БЕЗ переименования, БЕЗ триггера rename ===
     if(url.pathname === "/save_avatar_effect" && request.method === "POST"){
       try{
         let auth = request.headers.get("Authorization") || "";
@@ -1247,7 +1130,6 @@ export default {
         _eff.glowOn = !!_rawEff.glowOn;
         _eff.glowColor = _hex.test(String(_rawEff.glowColor||"")) ? String(_rawEff.glowColor) : "#8A00FF";
         let _drawing = null;
-        // v106 FIX: ключ есть в body (даже null) = осознанно стереть рисунок. Ключа нет = не трогаем рисунок в базе.
         let _drawingProvided = ('avatar_drawing' in body);
         if(_drawingProvided){
           let _d = body.avatar_drawing;
@@ -1271,8 +1153,6 @@ export default {
         return json({ok:true, action:"save_avatar_effect", avatar_effect: _eff});
       }catch(e){ return json({ok:false, error: String(e)}, 500); }
     }
-
-    // === P8-C: /save_profile и /toggle_save - профиль и закладки через воркер ===
     if((url.pathname === "/save_profile" || url.pathname === "/toggle_save") && request.method === "POST"){
       try{
         let auth = request.headers.get("Authorization") || "";
@@ -1284,7 +1164,6 @@ export default {
         if(url.pathname === "/toggle_save"){
           let pid = String(body.post_id||body.pid||"").trim();
           if(!pid) return json({ok:false, error:"no post_id"}, 400);
-          // Имя берём из сайта (myName), fallback из профиля по telegram_id
           let profN = "";
           try{ let g = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "profiles", "telegram_id=eq."+encodeURIComponent(v.telegram_id)+"&select=name&limit=1"); if(g && g.ok && Array.isArray(g.data) && g.data.length) profN = g.data[0].name||""; }catch(e){}
           let actor = String(body.user_name||body.author_name||"").trim().slice(0,50) || profN;
@@ -1299,15 +1178,11 @@ export default {
             return json({ok:true, action:"toggle_save", saved:true, post_id: pid});
           }
         }
-        // /save_profile
         let oldName = String(body.old_name||body.author_name||"").trim().slice(0,50);
         let newName = String(body.new_name||body.name||"").trim().slice(0,50);
         if(!newName) return json({ok:false, error:"no new_name"}, 400);
         if(newName==="Гость") return json({ok:false, error:"bad name"}, 400);
         if(newName.includes("<") || newName.includes(">") || newName.includes("javascript:")) return json({ok:false, error:"bad name"}, 400);
-        // v52 NO DOUBLE RENAME: различаем «поле не прислали / форма не загрузилась» и «пользователь осознанно стёр».
-        // Старый код делал bio = body.bio || "" — пустая форма (био ещё не подгрузилось, или подгрузился пустой дубль)
-        // превращалась в "" и перезаписывала настоящее био в базе в том же запросе, что и переименование.
         let bioWasLoaded = (body.bio_was_loaded===true || body.profile_loaded===true);
         let yearsProvided = (body.years!==undefined);
         let yearsVal = (body.years===undefined || body.years===null || body.years==="") ? null : parseInt(body.years);
@@ -1322,15 +1197,12 @@ export default {
         let role = String(body.role||"writer").trim().slice(0,20);
         let cover = (body.cover_url===null || body.cover_url===undefined) ? null : String(body.cover_url||"").trim().slice(0,2000);
         if(cover){
-          // v38: только формат, без внешнего fetch HEAD - fetch мог висеть и давать Load failed
           if(!rznIsValidImageUrl(cover)) return json({ok:false, error:"bad cover_url - нужна прямая ссылка https:// на картинку .jpg/.png/.webp/.gif"}, 400);
         }
-        // v69 AVATAR EDIT: аватарка ставится внутри приложения, сохраняется в profiles.avatar_url
         let avatar = (body.avatar_url===null) ? null : (body.avatar_url===undefined ? undefined : String(body.avatar_url||"").trim().slice(0,2000));
         if(avatar){
           if(!rznIsValidImageUrl(avatar)) return json({ok:false, error:"bad avatar_url - нужна прямая ссылка https:// на картинку .jpg/.png/.webp/.gif"}, 400);
         }
-        // v106 STEP 2: эффект авы в том же /save_profile (кнопка СОХРАНИТЬ). Если эффекта нет в body — ничего не трогаем.
         let _avEffProvided = (body.avatar_effect !== undefined && body.avatar_effect !== null);
         let _avEffClean = null;
         let _avDrawProvided = ('avatar_drawing' in body);
@@ -1361,7 +1233,6 @@ export default {
           else if(typeof _d2 === "string" && _d2.startsWith("data:image/png;base64,") && _d2.length <= 300000) _avDrawClean = _d2;
           else { _avDrawProvided = false; _avDrawClean = null; }
         }
-        // v36: найти свой профиль по telegram_id + профиль по oldName (может быть дубль без telegram_id)
         let own = null;
         try{
           let g = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "profiles", "telegram_id=eq."+encodeURIComponent(String(v.telegram_id))+"&select=*&limit=1");
@@ -1374,25 +1245,16 @@ export default {
             if(go && go.ok && Array.isArray(go.data) && go.data.length) byOld = go.data[0];
           }
         }catch(e){}
-        // v36 DUP FIX: если ты сейчас на дубле (oldName = Amannov без telegram_id), а свой по telegram_id - Aman,
-        // переименовываем именно дубль, а не Aman. Иначе воркер переименовывал Aman и падал на unique telegram_id.
         let isDupRename = !!(byOld && own && String(byOld.id)!==String(own.id) && !byOld.telegram_id && oldName && String(oldName)!==String(own.name||""));
-// v52 NO DOUBLE RENAME: если профиль уже с новым именем (первый запрос дошёл, а ответ потерялся и сайт/юзер нажал ещё раз) — это НЕ второе переименование, а повтор. Не шлём name в PATCH и не считаем это rename_too_soon.
         let _alreadyAtTarget = !!(own && String(own.name||"")===String(newName));
         let _dupAlreadyAtTarget = !!(byOld && String(byOld.name||"")===String(newName));
-        // v53 IDEMPOTENT: повтор того же клика СОХРАНИТЬ (тот же request_id) — не второе переименование.
-        // Сайт v79 шлёт один request_id на весь клик и повторяет его при Load failed. Если воркер уже видел этот id — возвращаем прошлый результат без повторного PATCH.
-        // Колонка last_save_request_id может отсутствовать в базе — тогда проверка просто не срабатывает, это безопасно.
         let _reqId53 = String(body.request_id||"").slice(0,80);
         if(_reqId53 && own && String(own.last_save_request_id||"")===_reqId53){
           return json({ok:true, action:"save_profile", profile: own, renamed: false, already_renamed: true, old_name: oldName, new_name: newName, note:"Повтор того же сохранения (тот же request_id), не засчитано дважды."});
         }
-        // v53 GUARANTEE: если новое имя уже равно имени в базе — это НЕ переименование, даже если клиент прислал старый old_name (Тест2) из-за Load failed.
-        // Никогда не возвращаем rename_too_soon в этом случае. Имя в PATCH уже не ставится ниже (newName===effectiveOld), этот блок — страховка от старого триггера.
         let _isBioOnly53 = !!(own && String(own.name||"")===String(newName));
         let effectiveOld = own ? String(own.name||"") : oldName;
         if(isDupRename) effectiveOld = oldName;
-        // Если переименование и имя занято другим telegram_id - отклонить
         if(newName !== effectiveOld){
           let chk = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "profiles", "name=eq."+encodeURIComponent(newName)+"&select=telegram_id,name&limit=5");
           if(chk && chk.ok && Array.isArray(chk.data)){
@@ -1400,12 +1262,6 @@ export default {
             if(clash) return json({ok:false, error:"name taken - этот ник уже занят"}, 409);
           }
         }
-        // v52 NO DOUBLE RENAME: если имя НЕ менялось (поменяли только био/обложку/аватарку) — НЕ шлём name в PATCH вообще.
-// Иначе старый триггер в базе (если SQL ещё не обновлён) видел бы UPDATE профиля и блокировал бы его как «переименование».
-        // А ещё это убирает ложный «rename too soon» при сохранении био/обложки после своего же переименования.
-        // v52 NO DOUBLE RENAME: в PATCH кладём только то, что реально прислали и что не выглядит как «пустая незагруженная форма».
-        // Правило: если поле прислали пустым, а в базе оно непустое, и сайт НЕ подтвердил, что форма загрузилась (bio_was_loaded) — поле НЕ трогаем, старое значение сохраняется.
-        // Если сайт подтвердил загрузку (v72 шлёт bio_was_loaded=true) — пустое значит «стёр осознанно», разрешаем стереть.
         let _preserveTarget = (isDupRename && byOld) ? byOld : own;
         let fields = {role: role};
         if(yearsProvided && !(!bioWasLoaded && yearsVal===null && _preserveTarget && _preserveTarget.years!=null)) fields.years = yearsVal;
@@ -1419,7 +1275,6 @@ export default {
         if(_avEffProvided && _avEffClean) fields.avatar_effect = _avEffClean;
         if(_avDrawProvided) fields.avatar_drawing = _avDrawClean;
         let savedProfile = null;
-        // v36: переименование дубля - PATCH только дубля, telegram_id не трогаем, Aman не трогаем
         if(isDupRename && byOld && byOld.id){
           if(_dupAlreadyAtTarget){
             return json({ok:true, action:"save_profile", profile: byOld, renamed: false, already_renamed: true, old_name: oldName, new_name: newName, dup_rename: true, note:"Имя уже было сменено первым запросом, повтор не засчитан как второе переименование."});
@@ -1439,22 +1294,17 @@ export default {
             return json({ok:false, error:"save_profile failed: "+_eD}, 500);
           }
           savedProfile = (upDup.data && Array.isArray(upDup.data) && upDup.data[0]) ? upDup.data[0] : byOld;
-          // Посты дубля со старого имени на новое (только те, что у дубля)
           try{
             await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "posts", "author_name=eq."+encodeURIComponent(oldName)+"&author_id=is.null", {author_name: newName});
             await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "reactions", "user_id=eq."+encodeURIComponent(oldName), {user_id: newName});
             await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "comments", "author_name=eq."+encodeURIComponent(oldName), {author_name: newName});
             await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "profile_saves", "user_name=eq."+encodeURIComponent(oldName), {user_name: newName});
-            // v37: уведомления тоже переезжают со старого имени на новое, иначе уведомления Aman висят на Amannov
             await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "notifications", "recipient_name=eq."+encodeURIComponent(oldName), {recipient_name: newName});
             await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "notifications", "actor_name=eq."+encodeURIComponent(oldName), {actor_name: newName});
           }catch(e){}
           return json({ok:true, action:"save_profile", profile: savedProfile, renamed: true, old_name: oldName, new_name: newName, dup_rename: true});
         }
         if(own && own.id){
-          if(_alreadyAtTarget && newName===String(own.name||"")){
-            // Уже на целевом имени — name в fields уже не ставится (newName===effectiveOld), PATCH идёт только по био/обложке, это не переименование.
-          }
           let up = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "profiles", "id=eq."+encodeURIComponent(String(own.id)), fields);
           if(!up || !up.ok){
             let _e = JSON.stringify(up && (up.data||up.error) || "");
@@ -1465,8 +1315,6 @@ export default {
                   return json({ok:true, action:"save_profile", profile: _re2.data[0], renamed: false, already_renamed: true, old_name: oldName, new_name: newName, note:"Имя уже было сменено первым запросом, повтор не засчитан как второе переименование."});
                 }
               }catch(e){}
-              // v53: био-only сейв (имя не менялось) никогда не должен возвращать rename_too_soon — это старый триггер в базе.
-              // Возвращаем ok, чтобы сайт не показывал ложный лимит. Био при этом может не сохраниться, если триггер старый — поэтому надо один раз выполнить FIX.sql из комплекта.
               if(_isBioOnly53){
                 return json({ok:true, action:"save_profile", profile: own, renamed: false, already_renamed: true, old_name: oldName, new_name: newName, note:"Био-only сейв: имя не менялось, лимит не применяется. Если био не сохранилось — выполни FIX.sql (триггер в базе старый)."});
               }
@@ -1475,10 +1323,8 @@ export default {
             return json({ok:false, error:"save_profile failed: "+_e}, 500);
           }
           savedProfile = (up.data && Array.isArray(up.data) && up.data[0]) ? up.data[0] : own;
-          // v53: запоминаем request_id, чтобы повтор не считался вторым переименованием. Если колонки нет — молча пропускаем.
           if(_reqId53 && savedProfile && savedProfile.id){ try{ await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "profiles", "id=eq."+encodeURIComponent(String(savedProfile.id)), {last_save_request_id: _reqId53}); }catch(e){} }
         } else {
-          // Нет своего профиля - сначала подхватить свободный профиль с тем же именем (без telegram_id), а не создавать дубль
           let freeToAdopt = null;
           try{
             let gf = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "profiles", "name=eq."+encodeURIComponent(newName)+"&select=*&limit=1");
@@ -1493,7 +1339,6 @@ export default {
             let upA = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "profiles", "id=eq."+encodeURIComponent(String(freeToAdopt.id)), adoptFields);
             if(!upA || !upA.ok) return json({ok:false, error:"save_profile failed: "+JSON.stringify(upA && (upA.data||upA.error) || "")}, 500);
             savedProfile = (upA.data && Array.isArray(upA.data) && upA.data[0]) ? upA.data[0] : freeToAdopt;
-            // После подхвата - переименование уже учтено в fields, но посты ещё со старого имени
             if(effectiveOld && effectiveOld!==newName){
               try{
                 await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "posts", "author_name=eq."+encodeURIComponent(effectiveOld)+"&author_id=eq."+encodeURIComponent(String(v.telegram_id)), {author_name: newName});
@@ -1505,19 +1350,16 @@ export default {
             }
             return json({ok:true, action:"save_profile", profile: savedProfile, renamed: !!(effectiveOld && effectiveOld!==newName), old_name: effectiveOld, new_name: newName});
           }
-          // Нет своего профиля - создаём, если имя свободно
           let chk2 = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "profiles", "name=eq."+encodeURIComponent(newName)+"&select=id&limit=1");
           if(chk2 && chk2.ok && Array.isArray(chk2.data) && chk2.data.length) return json({ok:false, error:"name taken - этот ник уже занят"}, 409);
           let payload = Object.assign({}, fields, {telegram_id: String(v.telegram_id), titles: [], is_legend: false, bonus_xp: 0});
-          payload.name = newName; // v50: создание — имя обязательно, даже если fields.name не ставили
+          payload.name = newName;
           let ins = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "POST", "profiles", "on_conflict=name", payload);
           if(!ins || !ins.ok) return json({ok:false, error:"save_profile failed: "+JSON.stringify(ins && (ins.data||ins.error) || "")}, 500);
           savedProfile = (ins.data && Array.isArray(ins.data) && ins.data[0]) ? ins.data[0] : payload;
         }
-        // Если переименование - обновить все свои записи со старого имени на новое
         if(effectiveOld && effectiveOld !== newName){
           try{
-            // Посты: свои (author_id=мой) + старые без author_id
             await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "posts", "author_name=eq."+encodeURIComponent(effectiveOld)+"&author_id=eq."+encodeURIComponent(String(v.telegram_id)), {author_name: newName});
             await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "posts", "author_name=eq."+encodeURIComponent(effectiveOld)+"&author_id=is.null", {author_name: newName});
             await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "reactions", "user_id=eq."+encodeURIComponent(effectiveOld), {user_id: newName});
@@ -1530,12 +1372,10 @@ export default {
         return json({ok:true, action:"save_profile", profile: savedProfile, renamed: !!(effectiveOld && effectiveOld!==newName), old_name: effectiveOld, new_name: newName});
       }catch(e){ return json({ok:false, error: String(e)}, 500); }
     }
-    // === /send - отправка в канал + архив форум, только по сессии админа ===
     if(url.pathname === "/send" && request.method === "POST"){
       try{
         let auth = request.headers.get("Authorization") || "";
         let token = auth.startsWith("Bearer ") ? auth.slice(7) : "";
-        // P6: проверка подписи + срок + блок + отзыв в одном месте
         let _v = await p6VerifyToken(token, SESSION_SECRET, ADMIN_ID, SUPABASE_URL, SUPABASE_SERVICE_KEY, BLOCKED_IDS_ENV);
         if(!_v.ok) return json({ok:false, error: _v.error||"invalid", blocked: !!_v.blocked, revoked: !!_v.revoked}, _v.blocked ? 403 : 401);
         if(!_v.is_admin) return json({ok:false, error:"not admin"}, 403);
@@ -1546,10 +1386,6 @@ export default {
         let photo = body.photo || body.imgUrl || body.image_url || "";
         let comment = rznSanitizeText(body.comment || body.year || "", 1000);
         if(!photo) return json({ok:false, error:"no photo"}, 400);
-        // HASHTAGS FIX 08.12.2026 (v54): хештеги генерируются в воркере — один раз,
-        // и попадают и в канал, и в форум-архив (у обоих одна и та же подпись cap).
-        // Формат как на скринах: #HGK #Rasoe2016 #Rasoe / #JUST #Just2011 #Just
-        //  1) #<CREW>  2) #<Title><Year>  3) #<Title>
         function cleanTag(s){ return String(s||"").trim().replace(/[^\p{L}\p{N}_]/gu, ""); }
         function buildHashtags(crew_, title_, comment_){
           let tags = [];
@@ -1558,16 +1394,13 @@ export default {
           let titleClean = cleanTag(title_);
           let m = String(comment_||"").match(/(19|20)\d{2}/);
           let year = m ? m[0] : "";
-          // если год уже есть в конце тега (Rasoe2016) — не дублируем: #Rasoe20162016
           if(titleClean && year && !titleClean.toLowerCase().endsWith(year.toLowerCase())) tags.push("#" + titleClean + year);
           if(titleClean) tags.push("#" + titleClean);
-          // дедуп только точных дублей: #JUST и #Just — разные строки, обе оставляем (как на скрине JUST / Just)
           tags = [...new Set(tags)];
           return tags.join(" ");
         }
         let hashtags = buildHashtags(crew, title, comment);
         let cap = (crew?`👥 ${crew} `:'') + `🎨 ${title} | ${comment}\n👤 ${author}` + (hashtags ? `\n${hashtags}` : "");
-        // helper: sendPhoto с fallback - если Telegram не смог скачать фото по URL, качаем байты в воркере и шлём multipart
         async function sendPhotoTG(chatId, threadId){
           let body0 = {chat_id: chatId, photo: photo, caption: cap};
           if(threadId!==null && threadId!==undefined) body0.message_thread_id = threadId;
@@ -1592,9 +1425,7 @@ export default {
           }
           return j;
         }
-        // 1. В канал
         let j1 = await sendPhotoTG("@rzn_graffiti_archive", null);
-        // 2. В форум архив
         let THREADS_MAP = {"JUST":19,"ДЖАСТ":5,"NGL":6,"HGK":7,"ОПА":342,"OPA":342};
         let upper = (crew+" "+title).toUpperCase();
         let target = null;
@@ -1608,29 +1439,20 @@ export default {
         return json({ok: (chOk && foOk), channel: j1, forum: j2, channel_ok: chOk, forum_ok: foOk, error: errMsg || (chOk&&foOk ? "" : "telegram fail"), channel_msg_id: j1.result ? j1.result.message_id : null, forum_msg_id: j2.result ? j2.result.message_id : null});
       }catch(e){ return json({ok:false, error: String(e)}, 500); }
     }
-
     const api = async (method, body) => {
       const res = await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/${method}`, { method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(body) });
       const txt = await res.text();
       try{ return JSON.parse(txt); }catch(e){ return {ok:false, raw:txt}; }
     };
-
-    // === Telegram webhook - звёзды /id /start (как в v14) ===
     if(request.method === "GET"){
-      // Не шлем сообщение при каждом GET в v16, чтобы не спамить - просто пинг
       return new Response("v18 P6 FINAL ok - /auth /check /block ready", {status:200});
     }
-
-    // === v87.1 FIX: pre_checkout отвечаем ВСЕГДА, до проверки секрета ===
-    // Иначе Телеграм не получает подтверждение и сам пишет "Оплата отменена", сколько ни пробуй.
-    // Секрет проверяем только для остальных апдейтов, а pre_checkout — сразу ok.
     try{
       const update = await request.json();
       if(update.pre_checkout_query){
         try{ await api("answerPreCheckoutQuery", {pre_checkout_query_id: update.pre_checkout_query.id, ok:true}); }catch(e){}
         return new Response("ok", {status:200});
       }
-      // FIX_SECURITY: секрет только для не-pre_checkout апдейтов
       if(WEBHOOK_SECRET){
         let _h = request.headers.get("X-Telegram-Bot-Api-Secret-Token") || "";
         if(_h !== WEBHOOK_SECRET) return new Response("forbidden", {status:403});
@@ -1656,7 +1478,6 @@ export default {
       if(update.message?.successful_payment){
         const msg = update.message;
         const pay = msg.successful_payment;
-        // === v87 STARS: оплата звёздами из мини-аппа, payload stars_xxx ===
         if(pay.invoice_payload && String(pay.invoice_payload).indexOf("stars_") === 0){
           try{
             let _payload = String(pay.invoice_payload);
@@ -1758,7 +1579,6 @@ export default {
       let data = {profiles, posts, comments, reactions, blocked_users: blocked, audit_log: audit};
       await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "POST", "backups", "", {admin_tg_id: ADMIN_ID, kind: "auto", counts, data});
       try{ await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "POST", "audit_log", "", {actor_name:"system", actor_telegram_id: ADMIN_ID, action:"backup", target_type:"backup", target_id:"", target_name:"", details:{kind:"auto", counts, via:"cron"}}); }catch(e){}
-      // Чистим старые бэкапы: оставляем последние 30, старые удаляем чтобы база не росла
       try{
         let list = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "backups", "select=id&order=created_at.desc&limit=100");
         if(list && list.ok && Array.isArray(list.data) && list.data.length > 30){
