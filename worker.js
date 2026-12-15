@@ -1,4 +1,4 @@
-// RZN v87.17 FX JSON 15.12.2026 — v87.16 + /loot_apply_choice принимает эффект аватарки как JSON-состояние редактора (пресеты из смены приза, как в Бусте). Короткие имена 1-50 — для совместимости.
+// RZN v87.18 SEND FIX 15.12.2026 — v87.16 + /loot_apply_choice принимает эффект аватарки как JSON-состояние редактора (пресеты из смены приза, как в Бусте). Короткие имена 1-50 — для совместимости.
 // RZN v87.17 ACTIVE CHANGE 15.12.2026 — v87.15 + перевыбор АКТИВНОГО приза/покупки: /loot_status отдаёт active, /loot_apply_choice mode=active меняет значение без купона и БЕЗ продления срока. Купонный путь без изменений.
 // RZN v87.17 ADMIN TEST 15.12.2026 — ЭТОТ файл, не worker.js на GitHub. PATCH от 15.12 применён полностью + /loot_admin_grant (админ-тест: купон бесплатно, только is_admin) + доводка granting для stars.
 // ПРОВЕРКА ГЛАВНЫМ (grep): /loot_apply_choice | coupon_plus_extend (дубликат +7 дней + купон) | used=eq.false в /loot_use_coupon (атомарно) | createInvoiceLink failed + status:"cancelled" (отмена pending) | _recovering (доводка loot) | _recoveringStars (доводка stars)
@@ -223,21 +223,21 @@ export default {
         if(WEBHOOK_SECRET) _body.secret_token = WEBHOOK_SECRET;
         const _r = await fetch("https://api.telegram.org/bot"+BOT_TOKEN+"/setWebhook", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(_body)});
         const _j = await _r.json().catch(()=>({ok:false}));
-        return json({ok:true, worker:"v87.17", set_webhook_result: _j, webhook_url_set_to: _hookUrl, with_secret: !!WEBHOOK_SECRET, next_check: "/webhookinfo?x=127"});
+        return json({ok:true, worker:"v87.18", set_webhook_result: _j, webhook_url_set_to: _hookUrl, with_secret: !!WEBHOOK_SECRET, next_check: "/webhookinfo?x=127"});
       }catch(e){ return json({ok:false, error:String(e)}, 500); }
     }
     if(url.pathname === "/webhookinfo" && request.method === "GET"){
       try{
         const _r = await fetch("https://api.telegram.org/bot"+BOT_TOKEN+"/getWebhookInfo");
         const _j = await _r.json().catch(()=>({ok:false}));
-        return json({ok:true, worker:"v87.17", webhook_url: _j.result ? _j.result.url : null, pending: _j.result ? _j.result.pending_update_count : null, last_error: _j.result ? (_j.result.last_error_message || null) : null, last_error_date: _j.result ? (_j.result.last_error_date || null) : null, max_connections: _j.result ? _j.result.max_connections : null, raw: _j});
+        return json({ok:true, worker:"v87.18", webhook_url: _j.result ? _j.result.url : null, pending: _j.result ? _j.result.pending_update_count : null, last_error: _j.result ? (_j.result.last_error_message || null) : null, last_error_date: _j.result ? (_j.result.last_error_date || null) : null, max_connections: _j.result ? _j.result.max_connections : null, raw: _j});
       }catch(e){ return json({ok:false, error:String(e)}, 500); }
     }
     if(url.pathname === "/botinfo" && request.method === "GET"){
       try{
         const _r = await fetch("https://api.telegram.org/bot"+BOT_TOKEN+"/getMe");
         const _j = await _r.json().catch(()=>({ok:false}));
-        return json({ok:true, worker:"v87.17", bot_username: _j.result ? ("@"+_j.result.username) : null, bot_name: _j.result ? _j.result.first_name : null, bot_id: _j.result ? _j.result.id : null, telegram_ok: !!_j.ok, raw: _j});
+        return json({ok:true, worker:"v87.18", bot_username: _j.result ? ("@"+_j.result.username) : null, bot_name: _j.result ? _j.result.first_name : null, bot_id: _j.result ? _j.result.id : null, telegram_ok: !!_j.ok, raw: _j});
       }catch(e){ return json({ok:false, error:String(e)}, 500); }
     }
     const _apiTop = async (method, body) => {
@@ -257,7 +257,7 @@ export default {
       }catch(e){}
     }
     if(url.pathname === "/version" && request.method === "GET"){
-      return json({ok:true, worker:"v87.17", stars_test:true, stars_price:1, stars_duration_hours:1, fix:"pre_checkout at TOP after url, any path + edit_post in admin_action + avatar_fx_test + loot v87.14 granting-capture"});
+      return json({ok:true, worker:"v87.18", stars_test:true, stars_price:1, stars_duration_hours:1, fix:"pre_checkout at TOP after url, any path + edit_post in admin_action + avatar_fx_test + loot v87.14 granting-capture"});
     }
     try{
       let _ap = url.pathname;
@@ -270,7 +270,7 @@ export default {
     }catch(e){}
     if((url.pathname === "/auth" || url.pathname === "/send") && !SESSION_SECRET){ return json({ok:false, error:"SESSION_SECRET not set"}, 500); }
     if((url.pathname === "/" || url.pathname === "/health") && request.method === "GET"){
-      return json({ok:true, version:"v87.17 ADMIN TEST (loot_admin_grant via lootGrantOne + loot_admin_simulate + stars_admin_grant, без обхода оплаты) + v87.14 BOOST LOOT AUDIT FIX + EDIT_POST + AVATAR_FX_TEST + AVATAR EFFECT STEP2 + STARS FIX PRE_CHECKOUT TOP + HASHTAGS + RENAME IDEMPOTENT + ADMIN LINK FIX + AUTO BACKUP + AUDIT LOG + ANTI-SPAM + FEED VIA WORKER + P8-C FIX2 + CORS* + 30DAYS", auth:"ready", has_admin: !!ADMIN_ID, has_supabase: !!(SUPABASE_URL && SUPABASE_SERVICE_KEY), has_supabase_url: !!SUPABASE_URL, has_service_key: !!SUPABASE_SERVICE_KEY, has_bot: !!BOT_TOKEN, has_session_secret: !!SESSION_SECRET});
+      return json({ok:true, version:"v87.18 SEND FIX (channel+forum /send, two branches, separate channel/forum results) + v87.17 ADMIN TEST (loot_admin_grant via lootGrantOne + loot_admin_simulate + stars_admin_grant, без обхода оплаты) + v87.14 BOOST LOOT AUDIT FIX + EDIT_POST + AVATAR_FX_TEST + AVATAR EFFECT STEP2 + STARS FIX PRE_CHECKOUT TOP + HASHTAGS + RENAME IDEMPOTENT + ADMIN LINK FIX + AUTO BACKUP + AUDIT LOG + ANTI-SPAM + FEED VIA WORKER + P8-C FIX2 + CORS* + 30DAYS", auth:"ready", has_admin: !!ADMIN_ID, has_supabase: !!(SUPABASE_URL && SUPABASE_SERVICE_KEY), has_supabase_url: !!SUPABASE_URL, has_service_key: !!SUPABASE_SERVICE_KEY, has_bot: !!BOT_TOKEN, has_session_secret: !!SESSION_SECRET});
     }
     if(url.pathname === "/auth" && request.method === "POST"){
       try{
@@ -1790,11 +1790,12 @@ export default {
         let body = await request.json().catch(()=>({}));
         let data = body;
         if(data && typeof data === "object" && data.data && typeof data.data === "object") data = data.data;
-        let text = data.message || data.text || "";
         let initData = data.initData || "";
         let user = null;
+        let _vv = null;
         if(token){
-          let vv = await p6VerifyToken(token, SESSION_SECRET, ADMIN_ID, SUPABASE_URL, SUPABASE_SERVICE_KEY, BLOCKED_IDS_ENV);
+          _vv = await p6VerifyToken(token, SESSION_SECRET, ADMIN_ID, SUPABASE_URL, SUPABASE_SERVICE_KEY, BLOCKED_IDS_ENV);
+          let vv = _vv;
           if(vv.ok) user = {id: String(vv.telegram_id)};
           else return json({ok:false, error: vv.error || "invalid token", blocked: !!vv.blocked, revoked: !!vv.revoked}, 401);
         }
@@ -1804,6 +1805,52 @@ export default {
         }
         if(!user) return json({ok:false, error:"no auth (need token or initData)"}, 401);
         if(!BOT_TOKEN) return json({ok:false, error:"BOT_TOKEN not set in env"}, 500);
+        // v87.18 FIX: admin flag survives both auth paths (token vv.is_admin OR initData ADMIN_ID match).
+        let _isAdminSend = (String(user.id) === String(ADMIN_ID)) || !!(_vv && _vv.is_admin);
+        // v87.18 /send: TWO branches, never mixed.
+        // Branch A (channel+forum): front sendToChannel sends {author, title, crew, photo, comment} - NO message/text.
+        // Branch B (DM): notifications/stars send {message|text} - NO photo/title.
+        let text = data.message || data.text || "";
+        let photo = data.photo || data.photo_url || data.image_url || "";
+        let title = data.title || data.tag || "";
+        if(photo || title){
+          // --- Branch A: channel + forum. One bot, two places. ADMIN ONLY: public channel, no spam. ---
+          if(!_isAdminSend) return json({ok:false, error:"admin only"}, 403);
+          if(!photo) return json({ok:false, error:"no photo"}, 400);
+          const CHANNEL = "@rzn_graffiti_archive";
+          const THREADS_MAP = {"JUST":19,"ДЖАСТ":5,"NGL":6,"HGK":7,"ОПА":342,"OPA":342};
+          let author = String(data.author || "").trim();
+          let crew = String(data.crew || "").trim();
+          let comment = String(data.comment || data.year || data.description || "").trim();
+          let tag = String(title || "").trim();
+          // Caption: clean card, no discussion. Same shape as front expects.
+          let capLines = [];
+          if(tag) capLines.push("#" + tag.replace(/^#+/, ""));
+          if(author) capLines.push("Автор: " + author);
+          if(crew) capLines.push("Команда: " + crew);
+          if(comment) capLines.push(comment);
+          let caption = capLines.join("\n") || tag || author || "RZN WALLS";
+          caption = String(caption).slice(0, 1024);
+          let writer = String(data.writer || "").trim();
+          let threadId = null;
+          for(let k of [writer, author, crew]){
+            if(k && THREADS_MAP[k.toUpperCase()] !== undefined){ threadId = THREADS_MAP[k.toUpperCase()]; break; }
+          }
+          // Channel: NO thread, public archive-vitrine, read-only.
+          let ch = await _apiTop("sendPhoto", {chat_id: CHANNEL, photo: photo, caption: caption});
+          // Forum: FORUM_CHAT_ID + message_thread_id from map; if author not in map -> General, no thread, topics NOT created.
+          let forumBody = {chat_id: FORUM_CHAT_ID, photo: photo, caption: caption};
+          if(threadId !== null) forumBody.message_thread_id = threadId;
+          let fo = await _apiTop("sendPhoto", forumBody);
+          let chOk = !!(ch && ch.ok), foOk = !!(fo && fo.ok);
+          return json({ok: chOk && foOk,
+            channel_msg_id: (ch && ch.result && ch.result.message_id) || null,
+            forum_msg_id: (fo && fo.result && fo.result.message_id) || null,
+            channel: {ok: chOk, description: (ch && (ch.description || ch.error)) || (chOk ? "ok" : "unknown")},
+            forum: {ok: foOk, description: (fo && (fo.description || fo.error)) || (foOk ? "ok" : "unknown")},
+            error: (!chOk || !foOk) ? ("channel: " + ((ch && (ch.description || ch.error)) || "ok") + " | forum: " + ((fo && (fo.description || fo.error)) || "ok")) : undefined});
+        }
+        // --- Branch B: DM to user (old behaviour, untouched). ---
         if(!text) return json({ok:false, error:"no text"}, 400);
         let chatId = String(user.id);
         let sendRes = await _apiTop("sendMessage", {chat_id: chatId, text: String(text).slice(0, 4000)});
