@@ -223,21 +223,21 @@ export default {
         if(WEBHOOK_SECRET) _body.secret_token = WEBHOOK_SECRET;
         const _r = await fetch("https://api.telegram.org/bot"+BOT_TOKEN+"/setWebhook", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(_body)});
         const _j = await _r.json().catch(()=>({ok:false}));
-        return json({ok:true, worker:"v87.18", set_webhook_result: _j, webhook_url_set_to: _hookUrl, with_secret: !!WEBHOOK_SECRET, next_check: "/webhookinfo?x=127"});
+        return json({ok:true, worker:"v87.19", set_webhook_result: _j, webhook_url_set_to: _hookUrl, with_secret: !!WEBHOOK_SECRET, next_check: "/webhookinfo?x=127"});
       }catch(e){ return json({ok:false, error:String(e)}, 500); }
     }
     if(url.pathname === "/webhookinfo" && request.method === "GET"){
       try{
         const _r = await fetch("https://api.telegram.org/bot"+BOT_TOKEN+"/getWebhookInfo");
         const _j = await _r.json().catch(()=>({ok:false}));
-        return json({ok:true, worker:"v87.18", webhook_url: _j.result ? _j.result.url : null, pending: _j.result ? _j.result.pending_update_count : null, last_error: _j.result ? (_j.result.last_error_message || null) : null, last_error_date: _j.result ? (_j.result.last_error_date || null) : null, max_connections: _j.result ? _j.result.max_connections : null, raw: _j});
+        return json({ok:true, worker:"v87.19", webhook_url: _j.result ? _j.result.url : null, pending: _j.result ? _j.result.pending_update_count : null, last_error: _j.result ? (_j.result.last_error_message || null) : null, last_error_date: _j.result ? (_j.result.last_error_date || null) : null, max_connections: _j.result ? _j.result.max_connections : null, raw: _j});
       }catch(e){ return json({ok:false, error:String(e)}, 500); }
     }
     if(url.pathname === "/botinfo" && request.method === "GET"){
       try{
         const _r = await fetch("https://api.telegram.org/bot"+BOT_TOKEN+"/getMe");
         const _j = await _r.json().catch(()=>({ok:false}));
-        return json({ok:true, worker:"v87.18", bot_username: _j.result ? ("@"+_j.result.username) : null, bot_name: _j.result ? _j.result.first_name : null, bot_id: _j.result ? _j.result.id : null, telegram_ok: !!_j.ok, raw: _j});
+        return json({ok:true, worker:"v87.19", bot_username: _j.result ? ("@"+_j.result.username) : null, bot_name: _j.result ? _j.result.first_name : null, bot_id: _j.result ? _j.result.id : null, telegram_ok: !!_j.ok, raw: _j});
       }catch(e){ return json({ok:false, error:String(e)}, 500); }
     }
     const _apiTop = async (method, body) => {
@@ -257,7 +257,7 @@ export default {
       }catch(e){}
     }
     if(url.pathname === "/version" && request.method === "GET"){
-      return json({ok:true, worker:"v87.18", stars_test:true, stars_price:1, stars_duration_hours:1, fix:"pre_checkout at TOP after url, any path + edit_post in admin_action + avatar_fx_test + loot v87.14 granting-capture"});
+      return json({ok:true, worker:"v87.19", stars_test:true, stars_price:1, stars_duration_hours:1, fix:"pre_checkout at TOP after url, any path + edit_post in admin_action + avatar_fx_test + loot v87.14 granting-capture"});
     }
     try{
       let _ap = url.pathname;
@@ -270,7 +270,7 @@ export default {
     }catch(e){}
     if((url.pathname === "/auth" || url.pathname === "/send") && !SESSION_SECRET){ return json({ok:false, error:"SESSION_SECRET not set"}, 500); }
     if((url.pathname === "/" || url.pathname === "/health") && request.method === "GET"){
-      return json({ok:true, version:"v87.18 SEND FIX (channel+forum /send, two branches, separate channel/forum results) + v87.17 ADMIN TEST (loot_admin_grant via lootGrantOne + loot_admin_simulate + stars_admin_grant, без обхода оплаты) + v87.14 BOOST LOOT AUDIT FIX + EDIT_POST + AVATAR_FX_TEST + AVATAR EFFECT STEP2 + STARS FIX PRE_CHECKOUT TOP + HASHTAGS + RENAME IDEMPOTENT + ADMIN LINK FIX + AUTO BACKUP + AUDIT LOG + ANTI-SPAM + FEED VIA WORKER + P8-C FIX2 + CORS* + 30DAYS", auth:"ready", has_admin: !!ADMIN_ID, has_supabase: !!(SUPABASE_URL && SUPABASE_SERVICE_KEY), has_supabase_url: !!SUPABASE_URL, has_service_key: !!SUPABASE_SERVICE_KEY, has_bot: !!BOT_TOKEN, has_session_secret: !!SESSION_SECRET});
+      return json({ok:true, version:"v87.19 HASHTAGS (caption hashtag line restored) + v87.18 SEND FIX (channel+forum /send, two branches, separate channel/forum results) + v87.17 ADMIN TEST (loot_admin_grant via lootGrantOne + loot_admin_simulate + stars_admin_grant, без обхода оплаты) + v87.14 BOOST LOOT AUDIT FIX + EDIT_POST + AVATAR_FX_TEST + AVATAR EFFECT STEP2 + STARS FIX PRE_CHECKOUT TOP + HASHTAGS + RENAME IDEMPOTENT + ADMIN LINK FIX + AUTO BACKUP + AUDIT LOG + ANTI-SPAM + FEED VIA WORKER + P8-C FIX2 + CORS* + 30DAYS", auth:"ready", has_admin: !!ADMIN_ID, has_supabase: !!(SUPABASE_URL && SUPABASE_SERVICE_KEY), has_supabase_url: !!SUPABASE_URL, has_service_key: !!SUPABASE_SERVICE_KEY, has_bot: !!BOT_TOKEN, has_session_secret: !!SESSION_SECRET});
     }
     if(url.pathname === "/auth" && request.method === "POST"){
       try{
@@ -1829,6 +1829,16 @@ export default {
           if(author) capLines.push("Автор: " + author);
           if(crew) capLines.push("Команда: " + crew);
           if(comment) capLines.push(comment);
+          // v87.19 HASHTAGS: restore old caption format - hashtag line was lost in v87.18.
+          // Old post: "#ДЖАС #Just2016 #Just" = #author #crew+year #crew (+ #tag if new).
+          let _cleanTag = s => String(s||"").replace(/[^\p{L}\p{N}_]/gu, "");
+          let _yearM = String(comment).match(/(19|20)\d{2}/);
+          let _yearH = _yearM ? _yearM[0] : "";
+          let _tags = [];
+          for(let _h of [_cleanTag(author), (_yearH && crew) ? _cleanTag(crew) + _yearH : "", _cleanTag(crew), _cleanTag(tag)]){
+            if(_h && _tags.indexOf(_h) === -1) _tags.push(_h);
+          }
+          if(_tags.length) capLines.push(_tags.map(h => "#" + h).join(" "));
           let caption = capLines.join("\n") || tag || author || "RZN WALLS";
           caption = String(caption).slice(0, 1024);
           let writer = String(data.writer || "").trim();
