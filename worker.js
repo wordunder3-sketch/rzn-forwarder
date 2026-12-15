@@ -1,3 +1,7 @@
+// RZN v87.14 FIX FINAL 15.12.2026 — ЭТОТ файл, не worker.js на GitHub. PATCH от 15.12 применён полностью + доводка granting для stars.
+// ПРОВЕРКА ГЛАВНЫМ (grep): /loot_apply_choice | coupon_plus_extend (дубликат +7 дней + купон) | used=eq.false в /loot_use_coupon (атомарно) | createInvoiceLink failed + status:"cancelled" (отмена pending) | _recovering (доводка loot) | _recoveringStars (доводка stars)
+// Глюки патча, исправленные при сборке: (1) granting_at НЕ добавляем — колонки нет, PostgREST вернул бы 400 и сломал захват paid->granting; (2) атомарное списание купона в /loot_use_coupon в патче заявлено, а в коде его не было — сделано по-настоящему (захват купона ДО подъёма поста); (3) проверка владельца обложки в /loot_apply_choice в примере отсутствовала — добавлена (http-URL должен совпадать с image_url своего поста, data:image — галерея — разрешён).
+// RZN v87.14 BOOST LOOT AUDIT FIX 3 14.12.2026: v87.14 + вердикт главного кодера №2: захват выдачи paid->granting до выдачи (двойная выдача при повторе вебхука), cancelled не молчит, stars плательщик==владелец, проверка drum_hash перед выдачей. Прошлые правки: owner-check в loot_use_coupon, плательщик==владелец игры, expires_at, ранний выход при failed, доводка paid, stars idempotency+atomic paid.
 // RZN v87.14 BOOST LOOT AUDIT FIX 14.12.2026: v87.13 + разбор главного кодера: salted drum_hash через nonce (перебор 6,3 млн без соли был возможен), атомарные переходы pending->paid->granted по условию status, idempotency по charge_id, game_id+expires_at в ответе, pre-validation профиля в loot_create, pending без picks.
 // RZN v87.13 BOOST LOOT SERVER FIX 14.12.2026: v87.11 + BOOST LOOT (loot_create/loot_status/loot_use_coupon). Барабан НЕ отдаётся до оплаты: /loot_create возвращает только invoice_link+payload+drum_hash, барабан виден только в /loot_status при status=granted. Дубликат=+7 дней, boost=купон 30 дней, авто-применение купона при approve_post.
 // RZN v87.11 AVATAR_FX_TEST 13.12.2026: v87.10 + avatar_fx_test 1 звезда / 1 час, week/month НЕ продаём
@@ -224,14 +228,14 @@ export default {
       try{
         const _r = await fetch("https://api.telegram.org/bot"+BOT_TOKEN+"/getWebhookInfo");
         const _j = await _r.json().catch(()=>({ok:false}));
-        return json({ok:true, worker:"v87.11", webhook_url: _j.result ? _j.result.url : null, pending: _j.result ? _j.result.pending_update_count : null, last_error: _j.result ? (_j.result.last_error_message || null) : null, last_error_date: _j.result ? (_j.result.last_error_date || null) : null, max_connections: _j.result ? _j.result.max_connections : null, raw: _j});
+        return json({ok:true, worker:"v87.14", webhook_url: _j.result ? _j.result.url : null, pending: _j.result ? _j.result.pending_update_count : null, last_error: _j.result ? (_j.result.last_error_message || null) : null, last_error_date: _j.result ? (_j.result.last_error_date || null) : null, max_connections: _j.result ? _j.result.max_connections : null, raw: _j});
       }catch(e){ return json({ok:false, error:String(e)}, 500); }
     }
     if(url.pathname === "/botinfo" && request.method === "GET"){
       try{
         const _r = await fetch("https://api.telegram.org/bot"+BOT_TOKEN+"/getMe");
         const _j = await _r.json().catch(()=>({ok:false}));
-        return json({ok:true, worker:"v87.11", bot_username: _j.result ? ("@"+_j.result.username) : null, bot_name: _j.result ? _j.result.first_name : null, bot_id: _j.result ? _j.result.id : null, telegram_ok: !!_j.ok, raw: _j});
+        return json({ok:true, worker:"v87.14", bot_username: _j.result ? ("@"+_j.result.username) : null, bot_name: _j.result ? _j.result.first_name : null, bot_id: _j.result ? _j.result.id : null, telegram_ok: !!_j.ok, raw: _j});
       }catch(e){ return json({ok:false, error:String(e)}, 500); }
     }
     const _apiTop = async (method, body) => {
@@ -251,7 +255,7 @@ export default {
       }catch(e){}
     }
     if(url.pathname === "/version" && request.method === "GET"){
-      return json({ok:true, worker:"v87.11", stars_test:true, stars_price:1, stars_duration_hours:1, fix:"pre_checkout at TOP after url, any path + edit_post in admin_action + avatar_fx_test"});
+      return json({ok:true, worker:"v87.14", stars_test:true, stars_price:1, stars_duration_hours:1, fix:"pre_checkout at TOP after url, any path + edit_post in admin_action + avatar_fx_test + loot v87.14 granting-capture"});
     }
     try{
       let _ap = url.pathname;
@@ -531,41 +535,30 @@ export default {
     }
     function lootPrizeName(id){ if(id==='glow') return 'Свечение профиля'; if(id==='boost') return 'Поднять пост'; if(id==='title') return 'Свой титул'; if(id==='cover') return 'Своя обложка'; if(id==='avatar_fx') return 'Эффект аватарки'; return id; }
     async function lootGrantOne(tid, prize, profile){
-      // Возвращает {granted:'prize'|'coupon'|'extend', label}
+      // v87.14 FIX: приз = право выбора заново. Авто-включение старого значения УБРАНО.
       let now = Date.now();
       try{
         if(prize==='boost'){
           let exp = new Date(now + 30*24*3600*1000).toISOString();
           let ins = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "POST", "boost_loot_coupons", "", {telegram_id: tid, kind:'boost', expires_at: exp, used:false});
-          if(!ins || !ins.ok) return {granted:'coupon', label:'Купон: подъём поста (30 дней)'};
+          if(!ins || !ins.ok) return {granted:'failed', label:'Ошибка выдачи купона: '+lootPrizeName(prize)};
           return {granted:'coupon', label:'Купон: подъём поста (30 дней)'};
         }
         let col = prize==='glow' ? 'glow_until' : prize==='title' ? 'stars_title_until' : prize==='cover' ? 'stars_cover_until' : 'avatar_fx_until';
         let cur = profile && profile[col] ? new Date(profile[col]).getTime() : 0;
+        let exp = new Date(now + 30*24*3600*1000).toISOString();
         if(cur > now){
-          // ДУБЛИКАТ: приз уже активен — продлеваем на +7 дней
-          let until = new Date(cur + 7*24*3600*1000).toISOString();
-          await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "profiles", "telegram_id=eq."+encodeURIComponent(tid), {[col]: until});
-          return {granted:'extend', label:'+7 дней к: '+lootPrizeName(prize)};
+          // ДУБЛИКАТ: +7 дней к сроку + право выбрать заново
+          let until7 = new Date(cur + 7*24*3600*1000).toISOString();
+          await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "profiles", "telegram_id=eq."+encodeURIComponent(tid), {[col]: until7});
+          let ins2 = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "POST", "boost_loot_coupons", "", {telegram_id: tid, kind: prize, expires_at: exp, used:false});
+          if(!ins2 || !ins2.ok) return {granted:'extend', label:'+7 дней к: '+lootPrizeName(prize)+' (купон выбора не выдан — напиши админу)'};
+          return {granted:'coupon_plus_extend', label:'+7 дней к: '+lootPrizeName(prize)+' + право выбрать заново'};
         }
-        // Титул/обложка без сохранённого текста/URL — купоном на 30 дней
-        if(prize==='title' && !(profile && profile.stars_title_text)){
-          let exp = new Date(now + 30*24*3600*1000).toISOString();
-          await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "POST", "boost_loot_coupons", "", {telegram_id: tid, kind:'title', expires_at: exp, used:false});
-          return {granted:'coupon', label:'Купон: свой титул (30 дней)'};
-        }
-        if(prize==='cover' && !(profile && profile.stars_cover_url)){
-          let exp = new Date(now + 30*24*3600*1000).toISOString();
-          await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "POST", "boost_loot_coupons", "", {telegram_id: tid, kind:'cover', expires_at: exp, used:false});
-          return {granted:'coupon', label:'Купон: своя обложка (30 дней)'};
-        }
-        let until = new Date(now + 1*3600*1000).toISOString(); // ТЕСТ: 1 час, как Stars в STARS_TEST_MODE
-        let fields = {[col]: until};
-        if(prize==='title' && profile && profile.stars_title_text) fields.stars_title_text = profile.stars_title_text;
-        if(prize==='cover' && profile && profile.stars_cover_url) fields.stars_cover_url = profile.stars_cover_url;
-        await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "profiles", "telegram_id=eq."+encodeURIComponent(tid), fields);
-        return {granted:'prize', label: lootPrizeName(prize)};
-      }catch(e){ return {granted:'prize', label: lootPrizeName(prize)}; }
+        let ins3 = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "POST", "boost_loot_coupons", "", {telegram_id: tid, kind: prize, expires_at: exp, used:false});
+        if(!ins3 || !ins3.ok) return {granted:'failed', label:'Ошибка выдачи купона: '+lootPrizeName(prize)};
+        return {granted:'coupon', label:'Купон: выбрать '+lootPrizeName(prize)+' заново (30 дней)'};
+      }catch(e){ return {granted:'failed', label:'Ошибка выдачи купона: '+lootPrizeName(prize)}; }
     }
     if(url.pathname === "/loot_create" && request.method === "POST"){
       try{
@@ -589,8 +582,9 @@ export default {
         let _profPre = null;
         try{ let _pp = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "profiles", "telegram_id=eq."+encodeURIComponent(tid)+"&select=telegram_id&limit=1"); if(_pp && _pp.ok && Array.isArray(_pp.data) && _pp.data.length) _profPre = _pp.data[0]; }catch(e){}
         if(!_profPre) return json({ok:false, error:"no profile"}, 400);
-        // Старый неоплаченный pending — заменяем, чтобы не плодить висящие игры (одна живая игра)
-        try{ await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "boost_loot_games", "telegram_id=eq."+encodeURIComponent(tid)+"&status=eq.pending", {status:"cancelled"}); }catch(e){}
+        // Отменяем только ПРОСРОЧЕННЫЙ pending (expires_at < now). Живой pending с действующим счётом НЕ трогаем:
+        // иначе игрок оплатит отменённую игру и деньги уйдут в никуда. Одна живая игра — за счёт этого условия.
+        try{ await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "boost_loot_games", "telegram_id=eq."+encodeURIComponent(tid)+"&status=eq.pending&expires_at=lt."+encodeURIComponent(new Date().toISOString()), {status:"cancelled"}); }catch(e){}
         let drum = lootShuffleDrum();
         // COMMITMENT С СОЛЬЮ: хеш без соли перебирается (25P5 = 6 375 600 вариантов). Генерим секретный nonce,
         // хеш = sha256(nonce + '|' + drum). Nonce храним на сервере, отдаём только после granted — тогда любой
@@ -605,10 +599,10 @@ export default {
         if(!ins || !ins.ok) return json({ok:false, error:"boost_loot_games insert failed, run LOOT_v87_13.sql"}, 500);
         let invRes = await fetch("https://api.telegram.org/bot"+BOT_TOKEN+"/createInvoiceLink", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({title:"RZN — BOOST LOOT", description:"BOOST LOOT: ставка "+stake+" ⭐, "+stake+" выбор(а) из 25 клеток. Призы покажутся после оплаты.", payload: payload, currency:"XTR", prices:[{label:"BOOST LOOT", amount: stake}]})});
         let invTxt = await invRes.text(); let inv = null; try{ inv = JSON.parse(invTxt); }catch(e){}
-        if(!inv || !inv.ok || !inv.result) return json({ok:false, error:"createInvoiceLink failed", detail: String(invTxt).slice(0,300)}, 500);
+        if(!inv || !inv.ok || !inv.result){ try{ await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "boost_loot_games", "payload=eq."+encodeURIComponent(payload)+"&status=eq.pending", {status:"cancelled"}); }catch(e){} return json({ok:false, error:"createInvoiceLink failed", detail: String(invTxt).slice(0,300)}, 500); }
         // ВАЖНО: drum и drum_preview НЕ отдаём. Только hash для проверки честности после раскрытия.
         let _gameId = (ins && ins.ok && Array.isArray(ins.data) && ins.data.length && ins.data[0].id) ? String(ins.data[0].id) : null;
-        return json({ok:true, invoice_link: inv.result, payload: payload, game_id: _gameId, stake: stake, picks: picks, drum_hash: drumHash, expires_at: expiresAt});
+        return json({ok:true, invoice_link: inv.result, payload: payload, game_id: _gameId, stake: stake, drum_hash: drumHash, expires_at: expiresAt});
       }catch(e){ return json({ok:false, error: String(e)}, 500); }
     }
     if(url.pathname === "/loot_status" && (request.method === "POST" || request.method === "GET")){
@@ -633,7 +627,9 @@ export default {
             }
           }
         }
-        return json({ok:true, games: games});
+        let cq = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "boost_loot_coupons", "telegram_id=eq."+encodeURIComponent(tid)+"&order=created_at.desc&select=id,kind,expires_at,used&limit=20");
+        let coupons = (cq && cq.ok && Array.isArray(cq.data)) ? cq.data : [];
+        return json({ok:true, games: games, coupons: coupons});
       }catch(e){ return json({ok:false, error: String(e)}, 500); }
     }
     if(url.pathname === "/loot_use_coupon" && request.method === "POST"){
@@ -650,11 +646,81 @@ export default {
         let qr = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "boost_loot_coupons", "telegram_id=eq."+encodeURIComponent(tid)+"&kind=eq.boost&used=eq.false&expires_at=gt."+encodeURIComponent(new Date().toISOString())+"&order=created_at.asc&select=*&limit=1");
         if(!qr || !qr.ok || !Array.isArray(qr.data) || !qr.data.length) return json({ok:false, error:"no coupon"}, 400);
         let coupon = qr.data[0];
+        // OWNER-CHECK: купоном можно поднять только СВОЙ пост (как в stars_create_invoice для boost)
+        let _postOwner = "";
+        try{
+          let _po = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "posts", "id=eq."+encodeURIComponent(postId)+"&select=author_id,author_name&limit=1");
+          let _prow = (_po && _po.ok && Array.isArray(_po.data) && _po.data.length) ? _po.data[0] : null;
+          if(!_prow) return json({ok:false, error:"post not found"}, 404);
+          if(_prow.author_id && /^\d+$/.test(String(_prow.author_id))) _postOwner = String(_prow.author_id);
+          else if(_prow.author_name){
+            let _gg = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "profiles", "name=eq."+encodeURIComponent(String(_prow.author_name))+"&select=telegram_id&limit=1");
+            if(_gg && _gg.ok && Array.isArray(_gg.data) && _gg.data.length) _postOwner = String(_gg.data[0].telegram_id||"");
+          }
+        }catch(e){}
+        if(!_postOwner || _postOwner !== tid) return json({ok:false, error:"not your post"}, 403);
+        // АТОМАРНОЕ списание купона ДО подъёма поста: PATCH только если used=false. 0 строк — купон уже потрачен.
+        let _spend = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "boost_loot_coupons", "id=eq."+encodeURIComponent(String(coupon.id))+"&used=eq.false", {used:true, used_post_id: postId, used_at: new Date().toISOString()});
+        if(!_spend || !_spend.ok || !Array.isArray(_spend.data) || !_spend.data.length) return json({ok:false, error:"coupon already used"}, 409);
         let until = new Date(Date.now() + 1*3600*1000).toISOString();
         let up = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "posts", "id=eq."+encodeURIComponent(postId), {boosted_until: until});
         if(!up || !up.ok) return json({ok:false, error:"boost failed"}, 500);
-        await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "boost_loot_coupons", "id=eq."+encodeURIComponent(String(coupon.id)), {used:true, used_post_id: postId, used_at: new Date().toISOString()});
         return json({ok:true, boosted_until: until});
+      }catch(e){ return json({ok:false, error: String(e)}, 500); }
+    }
+    if(url.pathname === "/loot_apply_choice" && request.method === "POST"){
+      try{
+        let auth = request.headers.get("Authorization") || "";
+        let body = await request.json().catch(()=>({}));
+        let token = auth.startsWith("Bearer ") ? auth.slice(7) : (body.token || body.session_token || "");
+        if(!token) return json({ok:false, error:"no token"}, 401);
+        let v = await p6VerifyToken(token, SESSION_SECRET, ADMIN_ID, SUPABASE_URL, SUPABASE_SERVICE_KEY, BLOCKED_IDS_ENV);
+        if(!v.ok) return json({ok:false, error: v.error||"invalid"}, 401);
+        let tid = String(v.telegram_id);
+        let kind = String(body.kind||"");
+        if(["title","cover","glow","avatar_fx"].indexOf(kind)<0) return json({ok:false, error:"bad kind"}, 400);
+        let qr = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "boost_loot_coupons", "telegram_id=eq."+encodeURIComponent(tid)+"&kind=eq."+encodeURIComponent(kind)+"&used=eq.false&expires_at=gt."+encodeURIComponent(new Date().toISOString())+"&order=created_at.asc&select=*&limit=1");
+        if(!qr || !qr.ok || !Array.isArray(qr.data) || !qr.data.length) return json({ok:false, error:"no coupon"}, 400);
+        let coupon = qr.data[0];
+        let col = kind==='glow' ? 'glow_until' : kind==='title' ? 'stars_title_until' : kind==='cover' ? 'stars_cover_until' : 'avatar_fx_until';
+        let valCol = kind==='glow' ? 'glow_color' : kind==='title' ? 'stars_title_text' : kind==='cover' ? 'stars_cover_url' : 'avatar_effect';
+        let newVal = "";
+        if(kind==='title'){
+          newVal = String(body.title_text||"").trim().replace(/[<>\n\r]/g,"");
+          if(newVal.length < 2 || newVal.length > 30) return json({ok:false, error:"bad title"}, 400);
+        } else if(kind==='cover'){
+          newVal = String(body.cover_url||"").trim();
+          if(!newVal.startsWith("http") && !newVal.startsWith("data:image")) return json({ok:false, error:"bad cover"}, 400);
+          // ВЛАДЕЛЕЦ ОБЛОЖКИ: http-URL должен быть картинкой СВОЕГО поста (Мои работы). data:image — фото из галереи, разрешён.
+          if(newVal.startsWith("http")){
+            let _own = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "posts", "author_id=eq."+encodeURIComponent(tid)+"&select=image_url&limit=200");
+            let _mine = (_own && _own.ok && Array.isArray(_own.data)) ? _own.data.map(r=>String(r.image_url||"")) : [];
+            if(_mine.indexOf(newVal) < 0) return json({ok:false, error:"not your cover"}, 403);
+          }
+        } else if(kind==='glow'){
+          newVal = String(body.glow_color||"").trim();
+          if(["JADE","GREY","UMBRELLA","SANGRIA","TAFFY","D4FF00"].indexOf(newVal)<0) return json({ok:false, error:"bad glow"}, 400);
+        } else {
+          newVal = String(body.effect||"").trim().replace(/[<>\n\r]/g,"");
+          if(newVal.length < 1 || newVal.length > 50) return json({ok:false, error:"bad effect"}, 400);
+        }
+        let pr = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "profiles", "telegram_id=eq."+encodeURIComponent(tid)+"&select=*&limit=1");
+        let prof = (pr && pr.ok && Array.isArray(pr.data) && pr.data.length) ? pr.data[0] : null;
+        if(!prof) return json({ok:false, error:"no profile"}, 400);
+        let cur = prof[col] ? new Date(prof[col]).getTime() : 0;
+        let now = Date.now();
+        let newUntil = new Date(Math.max(cur, now) + 1*3600*1000).toISOString();
+        let oldUntil = prof[col] || null;
+        let oldVal = prof[valCol] || null;
+        let fields = {}; fields[col] = newUntil; fields[valCol] = newVal;
+        let up = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "profiles", "telegram_id=eq."+encodeURIComponent(tid), fields);
+        if(!up || !up.ok) return json({ok:false, error:"profile update failed"}, 500);
+        let cp = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "boost_loot_coupons", "id=eq."+encodeURIComponent(String(coupon.id))+"&used=eq.false", {used:true, used_at: new Date().toISOString()});
+        if(!cp || !cp.ok || !Array.isArray(cp.data) || !cp.data.length){
+          try{ let rb = {}; rb[col] = oldUntil; rb[valCol] = oldVal; await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "profiles", "telegram_id=eq."+encodeURIComponent(tid), rb); }catch(e){}
+          return json({ok:false, error:"coupon already used"}, 409);
+        }
+        return json({ok:true, kind: kind, until: newUntil, value: newVal});
       }catch(e){ return json({ok:false, error: String(e)}, 500); }
     }
     if(url.pathname === "/stars_status" && (request.method === "POST" || request.method === "GET")){
@@ -1652,36 +1718,78 @@ export default {
               if(_tid2) { try{ await _apiTop("sendMessage", {chat_id: _tid2, text: "Уже выдано по этому счёту"}); }catch(e){} }
               return new Response("ok", {status:200});
             }
-            // IDEMPOTENCY по charge_id: повторный вебхук с тем же charge_id — не вторая выдача
-            if(_gRow.telegram_payment_charge_id && String(_gRow.telegram_payment_charge_id) === _chargeId){
+            // CANCELLED НЕ МОЛЧИТ: игра отменена — говорим юзеру, приз не выдаём
+            if(_gRow.status === "cancelled"){
+              if(_tid2) { try{ await _apiTop("sendMessage", {chat_id: _tid2, text: "❌ Игра отменена, приз не выдан. Напиши админу — вернём звёзды."}); }catch(e){} }
               return new Response("ok", {status:200});
             }
-            if(_curr !== "XTR" || _total !== Number(_gRow.stake||0)){
-              try{ await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "boost_loot_games", "id=eq."+encodeURIComponent(String(_gRow.id)), {status:"failed", telegram_payment_charge_id: _chargeId}); }catch(e){}
+            // ДОВОДКА granting: если статус granting и charge_id совпадает — первый вебхук упал после захвата,
+            // доводим выдачу в этом вебхуке. granting с чужим charge_id — чужой захват, выходим.
+            let _recovering = (_gRow.status === "granting" && _gRow.telegram_payment_charge_id && String(_gRow.telegram_payment_charge_id) === _chargeId);
+            // РАННИЙ ВЫХОД: failed / granting (чужой) / прочее — не выдаём
+            if(_gRow.status !== "pending" && _gRow.status !== "paid" && !_recovering){
+              return new Response("ok", {status:200});
+            }
+            // ПЛАТЕЛЬЩИК == ВЛАДЕЛЕЦ ИГРЫ: приз только владельцу
+            if(String(_gRow.telegram_id||"") !== String(_tid2||"")){
+              if(_tid2) { try{ await _apiTop("sendMessage", {chat_id: _tid2, text: "❌ Этот счёт создан другим игроком. Приз не выдан."}); }catch(e){} }
+              return new Response("ok", {status:200});
+            }
+            // СРОК: оплата после expires_at — отказ, приз не выдаём
+            if(_gRow.expires_at && Date.now() > new Date(_gRow.expires_at).getTime()){
+              try{ await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "boost_loot_games", "id=eq."+encodeURIComponent(String(_gRow.id)), {status:"failed"}); }catch(e){}
+              if(_tid2) { try{ await _apiTop("sendMessage", {chat_id: _tid2, text: "❌ Время игры вышло. Приз не выдан."}); }catch(e){} }
+              return new Response("ok", {status:200});
+            }
+            let _sameCharge = !!(_gRow.telegram_payment_charge_id && String(_gRow.telegram_payment_charge_id) === _chargeId) || _recovering;
+            // Сумма: застрявший paid с тем же charge_id уже проверялся — не перепроверяем, иначе зависнет
+            if(!_sameCharge && (_curr !== "XTR" || _total !== Number(_gRow.stake||0))){
+              try{ await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "boost_loot_games", "id=eq."+encodeURIComponent(String(_gRow.id))+"&status=eq.pending", {status:"failed", telegram_payment_charge_id: _chargeId}); }catch(e){}
               if(_tid2) { try{ await _apiTop("sendMessage", {chat_id: _tid2, text: "❌ Сумма платежа не совпала. Напиши админу."}); }catch(e){} }
               return new Response("ok", {status:200});
             }
-            // АТОМАРНЫЙ переход pending -> paid: PATCH проходит только если статус ещё pending.
-            // Если два вебхука пришли одновременно — второй увидит пустой ответ и уйдёт в re-check.
-            let _paidPatch = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "boost_loot_games", "id=eq."+encodeURIComponent(String(_gRow.id))+"&status=eq.pending", {status:"paid", telegram_payment_charge_id: _chargeId, provider_payment_charge_id: _provChargeId});
-            let _paidOk = _paidPatch && _paidPatch.ok && Array.isArray(_paidPatch.data) && _paidPatch.data.length > 0;
-            if(!_paidOk){
-              // Гонку проиграли: перечитываем — если уже granted/paid, повторная выдача не нужна
-              try{ let _re = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "boost_loot_games", "id=eq."+encodeURIComponent(String(_gRow.id))+"&select=status&limit=1"); if(_re && _re.ok && Array.isArray(_re.data) && _re.data.length && (_re.data[0].status === "granted" || _re.data[0].status === "paid")) return new Response("ok", {status:200}); }catch(e){}
-              // sbRest может не вернуть строки при PATCH (зависит от Prefer) — не падаем, идём выдавать один раз по charge_id выше
+            // ШАГ 1 — pending -> paid (только если ещё pending; застрявший paid пропускает этот шаг)
+            if(_gRow.status === "pending" && !_sameCharge){
+              let _paidPatch = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "boost_loot_games", "id=eq."+encodeURIComponent(String(_gRow.id))+"&status=eq.pending", {status:"paid", telegram_payment_charge_id: _chargeId, provider_payment_charge_id: _provChargeId});
+              let _paidOk = _paidPatch && _paidPatch.ok && Array.isArray(_paidPatch.data) && _paidPatch.data.length > 0;
+              if(!_paidOk){
+                try{ let _re = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "boost_loot_games", "id=eq."+encodeURIComponent(String(_gRow.id))+"&select=status&limit=1"); if(_re && _re.ok && Array.isArray(_re.data) && _re.data.length && (_re.data[0].status === "granted" || _re.data[0].status === "granting")) return new Response("ok", {status:200}); }catch(e){}
+              }
             }
-            // Выдача: выигрыш пересчитываем на СЕРВЕРЕ из drum + picks, не верим фронту
+            // ШАГ 2 — ЗАХВАТ ВЫДАЧИ ДО ВЫДАЧИ: paid -> granting с условием status=eq.paid. При доводке захват уже наш — пропускаем.
+            if(!_recovering){
+            // 0 строк = захват проиграли (другой вебхук уже выдаёт) — выходим, двойной выдачи нет.
+            let _cap = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "boost_loot_games", "id=eq."+encodeURIComponent(String(_gRow.id))+"&status=eq.paid", {status:"granting", telegram_payment_charge_id: _chargeId, provider_payment_charge_id: _provChargeId});
+            let _capOk = _cap && _cap.ok && Array.isArray(_cap.data) && _cap.data.length > 0;
+            if(!_capOk){
+              try{ let _re2 = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "boost_loot_games", "id=eq."+encodeURIComponent(String(_gRow.id))+"&select=status&limit=1"); if(_re2 && _re2.ok && Array.isArray(_re2.data) && _re2.data.length && (_re2.data[0].status === "granting" || _re2.data[0].status === "granted")) return new Response("ok", {status:200}); }catch(e){}
+              return new Response("ok", {status:200});
+            }
+            }
+            // ШАГ 3 — ПРОВЕРКА drum_hash ПЕРЕД ВЫДАЧЕЙ: sha256(nonce + '|' + drum) должен совпасть. Не сошёлся — в failed, выдачи нет.
+            let _hashOk = false;
+            try{
+              let _recalc = await lootSha256(String(_gRow.drum_nonce||"") + '|' + JSON.stringify(_gRow.drum||[]));
+              _hashOk = (_recalc === String(_gRow.drum_hash||""));
+            }catch(e){ _hashOk = false; }
+            if(!_hashOk){
+              try{ await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "boost_loot_games", "id=eq."+encodeURIComponent(String(_gRow.id))+"&status=eq.granting", {status:"failed"}); }catch(e){}
+              if(_tid2) { try{ await _apiTop("sendMessage", {chat_id: _tid2, text: "❌ Проверка честности игры не прошла. Приз не выдан. Напиши админу."}); }catch(e){} }
+              return new Response("ok", {status:200});
+            }
+            // ШАГ 4 — ВЫДАЧА (только победитель захвата): выигрыш пересчитываем на СЕРВЕРЕ из drum + picks
+            let _ownerId = String(_gRow.telegram_id||_tid2);
             let _drum = _gRow.drum || [];
             let _picks = _gRow.picks || [];
             let _winIds = [];
             for(let _p of _picks){ let _idx = parseInt(_p,10)-1; if(_idx>=0 && _idx<25 && _drum[_idx]) _winIds.push(String(_drum[_idx])); }
             let _prof = null;
-            try{ let _pr = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "profiles", "telegram_id=eq."+encodeURIComponent(_tid2)+"&select=*&limit=1"); if(_pr && _pr.ok && Array.isArray(_pr.data) && _pr.data.length) _prof = _pr.data[0]; }catch(e){}
+            try{ let _pr = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "profiles", "telegram_id=eq."+encodeURIComponent(_ownerId)+"&select=*&limit=1"); if(_pr && _pr.ok && Array.isArray(_pr.data) && _pr.data.length) _prof = _pr.data[0]; }catch(e){}
             let _labels = [];
-            for(let _wid of _winIds){ let _gr = await lootGrantOne(_tid2, _wid, _prof); _labels.push(_gr.label); }
+            for(let _wid of _winIds){ let _gr = await lootGrantOne(_ownerId, _wid, _prof); _labels.push(_gr.label); }
             let _wins = _winIds;
-            // АТОМАРНЫЙ переход paid -> granted: PATCH проходит только если статус ещё paid. Двойная выдача исключена.
-            try{ await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "boost_loot_games", "id=eq."+encodeURIComponent(String(_gRow.id))+"&status=eq.paid", {status:"granted", wins: _wins}); }catch(e){}
+            // ШАГ 5 — granting -> granted. Дубликат теперь невозможен: второй вебхук не прошёл захват.
+            try{ await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "boost_loot_games", "id=eq."+encodeURIComponent(String(_gRow.id))+"&status=eq.granting", {status:"granted", wins: _wins}); }catch(e){}
             if(_tid2) { try{ await _apiTop("sendMessage", {chat_id: _tid2, text: _winIds.length ? ("🎰 BOOST LOOT: ВЫИГРЫШ!\n" + _labels.join("\n")) : "🎰 BOOST LOOT: мимо. В следующий раз повезёт!"}); }catch(e){} }
             return new Response("ok", {status:200});
           }
@@ -1699,26 +1807,56 @@ export default {
               if(_tid2) { try{ await _apiTop("sendMessage", {chat_id: _tid2, text: "Уже выдано по этому счёту"}); }catch(e){} }
               return new Response("ok", {status:200});
             }
+            // STARS ДОВОДКА granting: статус granting и тот же charge_id — первый вебхук упал после захвата, доводим выдачу здесь.
+            let _recoveringStars = (_pRow.status === "granting" && _pRow.telegram_payment_charge_id && String(_pRow.telegram_payment_charge_id) === _chargeId);
+            // РАННИЙ ВЫХОД: failed / cancelled / granting (выдаёт другой вебхук) — не выдаём
+            if(_pRow.status !== "pending" && _pRow.status !== "paid" && !_recoveringStars){
+              return new Response("ok", {status:200});
+            }
+            // STARS: ПЛАТЕЛЬЩИК == ВЛАДЕЛЕЦ СТРОКИ, как в loot
+            if(String(_pRow.telegram_id||"") !== String(_tid2||"")){
+              if(_tid2) { try{ await _apiTop("sendMessage", {chat_id: _tid2, text: "❌ Этот счёт создан другим игроком. Приз не выдан."}); }catch(e){} }
+              return new Response("ok", {status:200});
+            }
             let _prod = String(_pRow.product||"");
             let _cfg = starsCfg(_prod);
-            if(_curr !== "XTR" || _total !== _cfg.price){
+            let _starsSameCharge = !!(_pRow.telegram_payment_charge_id && String(_pRow.telegram_payment_charge_id) === _chargeId);
+            if(!_starsSameCharge && (_curr !== "XTR" || _total !== _cfg.price)){
               try{
-                await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "stars_payments", "id=eq."+encodeURIComponent(String(_pRow.id)), {status:"failed", telegram_payment_charge_id: _chargeId});
+                await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "stars_payments", "id=eq."+encodeURIComponent(String(_pRow.id))+"&status=eq.pending", {status:"failed", telegram_payment_charge_id: _chargeId});
               }catch(e){}
               if(_tid2) { try{ await _apiTop("sendMessage", {chat_id: _tid2, text: "❌ Сумма платежа не совпала. Напиши админу."}); }catch(e){} }
               return new Response("ok", {status:200});
             }
-            await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "stars_payments", "id=eq."+encodeURIComponent(String(_pRow.id)), {status:"paid", telegram_payment_charge_id: _chargeId, provider_payment_charge_id: _provChargeId});
+            // ШАГ 1 — pending -> paid (застрявший paid пропускает)
+            if(_pRow.status === "pending" && !_starsSameCharge){
+              let _sp = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "stars_payments", "id=eq."+encodeURIComponent(String(_pRow.id))+"&status=eq.pending", {status:"paid", telegram_payment_charge_id: _chargeId, provider_payment_charge_id: _provChargeId});
+              let _spOk = _sp && _sp.ok && Array.isArray(_sp.data) && _sp.data.length > 0;
+              if(!_spOk){
+                try{ let _sr = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "stars_payments", "id=eq."+encodeURIComponent(String(_pRow.id))+"&select=status&limit=1"); if(_sr && _sr.ok && Array.isArray(_sr.data) && _sr.data.length && (_sr.data[0].status === "granted" || _sr.data[0].status === "granting")) return new Response("ok", {status:200}); }catch(e){}
+              }
+            }
+            // ШАГ 2 — ЗАХВАТ ВЫДАЧИ ДО ВЫДАЧИ: paid -> granting. При доводке захват уже наш — пропускаем. 0 строк — выходим, двойной выдачи нет.
+            if(!_recoveringStars){
+            let _scap = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "stars_payments", "id=eq."+encodeURIComponent(String(_pRow.id))+"&status=eq.paid", {status:"granting", telegram_payment_charge_id: _chargeId, provider_payment_charge_id: _provChargeId});
+            let _scapOk = _scap && _scap.ok && Array.isArray(_scap.data) && _scap.data.length > 0;
+            if(!_scapOk){
+              try{ let _sr2 = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "GET", "stars_payments", "id=eq."+encodeURIComponent(String(_pRow.id))+"&select=status&limit=1"); if(_sr2 && _sr2.ok && Array.isArray(_sr2.data) && _sr2.data.length && (_sr2.data[0].status === "granting" || _sr2.data[0].status === "granted")) return new Response("ok", {status:200}); }catch(e){}
+              return new Response("ok", {status:200});
+            }
+            }
+            // ШАГ 3 — ВЫДАЧА (только победитель захвата). Владелец — из строки, не из плательщика.
+            let _owner2 = String(_pRow.telegram_id||_tid2);
             let _until2 = new Date(Date.now() + _cfg.durationMs).toISOString();
             let _grantOk = true;
             let _grantMsg = "✅ Оплачено!";
             try{
               if(_prod === "avatar_fx_test"){
-                let _upFx = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "profiles", "telegram_id=eq."+encodeURIComponent(_tid2), {avatar_fx_until: _until2});
+                let _upFx = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "profiles", "telegram_id=eq."+encodeURIComponent(_owner2), {avatar_fx_until: _until2});
                 if(!_upFx || !_upFx.ok) _grantOk = false;
                 _grantMsg = "✅ Эффект аватарки включён на 1 час! Рисунок сохранён.";
               } else if(_prod === "glow"){
-                let _up = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "profiles", "telegram_id=eq."+encodeURIComponent(_tid2), {glow_until: _until2, glow_color: String(_pRow.glow_color||"JADE")});
+                let _up = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "profiles", "telegram_id=eq."+encodeURIComponent(_owner2), {glow_until: _until2, glow_color: String(_pRow.glow_color||"JADE")});
                 if(!_up || !_up.ok) _grantOk = false;
                 _grantMsg = "✅ Свечение профиля включено на 1 час!";
               } else if(_prod === "boost"){
@@ -1731,21 +1869,24 @@ export default {
               } else if(_prod === "title"){
                 if(!_pRow.title_text){ _grantOk = false; _grantMsg = "❌ Не указан титул. Напиши админу."; }
                 else {
-                  let _up3 = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "profiles", "telegram_id=eq."+encodeURIComponent(_tid2), {stars_title_until: _until2, stars_title_text: String(_pRow.title_text)});
+                  let _up3 = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "profiles", "telegram_id=eq."+encodeURIComponent(_owner2), {stars_title_until: _until2, stars_title_text: String(_pRow.title_text)});
                   if(!_up3 || !_up3.ok) _grantOk = false;
                   _grantMsg = "✅ Титул включён на 1 час!";
                 }
               } else if(_prod === "cover"){
                 if(!_pRow.cover_url){ _grantOk = false; _grantMsg = "❌ Не указана обложка. Напиши админу."; }
                 else {
-                  let _up4 = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "profiles", "telegram_id=eq."+encodeURIComponent(_tid2), {stars_cover_until: _until2, stars_cover_url: String(_pRow.cover_url)});
+                  let _up4 = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "profiles", "telegram_id=eq."+encodeURIComponent(_owner2), {stars_cover_until: _until2, stars_cover_url: String(_pRow.cover_url)});
                   if(!_up4 || !_up4.ok) _grantOk = false;
                   _grantMsg = "✅ Обложка профиля включена на 1 час!";
                 }
               } else { _grantOk = false; _grantMsg = "❌ Неизвестный товар."; }
             }catch(e){ _grantOk = false; _grantMsg = "❌ Ошибка выдачи: " + String(e); }
-            let _newStatus = _grantOk ? "granted" : "failed";
-            try{ await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "stars_payments", "id=eq."+encodeURIComponent(String(_pRow.id)), {status: _newStatus}); }catch(e){}
+            // ШАГ 4 — granting -> granted (или granting -> failed при ошибке выдачи)
+            try{
+              if(_grantOk) await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "stars_payments", "id=eq."+encodeURIComponent(String(_pRow.id))+"&status=eq.granting", {status:"granted"});
+              else await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "PATCH", "stars_payments", "id=eq."+encodeURIComponent(String(_pRow.id))+"&status=eq.granting", {status:"failed"});
+            }catch(e){}
             if(_tid2) { try{ await _apiTop("sendMessage", {chat_id: _tid2, text: _grantMsg}); }catch(e){} }
             return new Response("ok", {status:200});
           }
