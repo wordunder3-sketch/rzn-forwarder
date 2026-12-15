@@ -1,4 +1,4 @@
-// RZN v87.14 FIX FINAL 15.12.2026 — ЭТОТ файл, не worker.js на GitHub. PATCH от 15.12 применён полностью + доводка granting для stars.
+// RZN v87.15 ADMIN TEST 15.12.2026 — ЭТОТ файл, не worker.js на GitHub. PATCH от 15.12 применён полностью + /loot_admin_grant (админ-тест: купон бесплатно, только is_admin) + доводка granting для stars.
 // ПРОВЕРКА ГЛАВНЫМ (grep): /loot_apply_choice | coupon_plus_extend (дубликат +7 дней + купон) | used=eq.false в /loot_use_coupon (атомарно) | createInvoiceLink failed + status:"cancelled" (отмена pending) | _recovering (доводка loot) | _recoveringStars (доводка stars)
 // Глюки патча, исправленные при сборке: (1) granting_at НЕ добавляем — колонки нет, PostgREST вернул бы 400 и сломал захват paid->granting; (2) атомарное списание купона в /loot_use_coupon в патче заявлено, а в коде его не было — сделано по-настоящему (захват купона ДО подъёма поста); (3) проверка владельца обложки в /loot_apply_choice в примере отсутствовала — добавлена (http-URL должен совпадать с image_url своего поста, data:image — галерея — разрешён).
 // RZN v87.14 BOOST LOOT AUDIT FIX 3 14.12.2026: v87.14 + вердикт главного кодера №2: захват выдачи paid->granting до выдачи (двойная выдача при повторе вебхука), cancelled не молчит, stars плательщик==владелец, проверка drum_hash перед выдачей. Прошлые правки: owner-check в loot_use_coupon, плательщик==владелец игры, expires_at, ранний выход при failed, доводка paid, stars idempotency+atomic paid.
@@ -221,21 +221,21 @@ export default {
         if(WEBHOOK_SECRET) _body.secret_token = WEBHOOK_SECRET;
         const _r = await fetch("https://api.telegram.org/bot"+BOT_TOKEN+"/setWebhook", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(_body)});
         const _j = await _r.json().catch(()=>({ok:false}));
-        return json({ok:true, worker:"v87.14", set_webhook_result: _j, webhook_url_set_to: _hookUrl, with_secret: !!WEBHOOK_SECRET, next_check: "/webhookinfo?x=127"});
+        return json({ok:true, worker:"v87.15", set_webhook_result: _j, webhook_url_set_to: _hookUrl, with_secret: !!WEBHOOK_SECRET, next_check: "/webhookinfo?x=127"});
       }catch(e){ return json({ok:false, error:String(e)}, 500); }
     }
     if(url.pathname === "/webhookinfo" && request.method === "GET"){
       try{
         const _r = await fetch("https://api.telegram.org/bot"+BOT_TOKEN+"/getWebhookInfo");
         const _j = await _r.json().catch(()=>({ok:false}));
-        return json({ok:true, worker:"v87.14", webhook_url: _j.result ? _j.result.url : null, pending: _j.result ? _j.result.pending_update_count : null, last_error: _j.result ? (_j.result.last_error_message || null) : null, last_error_date: _j.result ? (_j.result.last_error_date || null) : null, max_connections: _j.result ? _j.result.max_connections : null, raw: _j});
+        return json({ok:true, worker:"v87.15", webhook_url: _j.result ? _j.result.url : null, pending: _j.result ? _j.result.pending_update_count : null, last_error: _j.result ? (_j.result.last_error_message || null) : null, last_error_date: _j.result ? (_j.result.last_error_date || null) : null, max_connections: _j.result ? _j.result.max_connections : null, raw: _j});
       }catch(e){ return json({ok:false, error:String(e)}, 500); }
     }
     if(url.pathname === "/botinfo" && request.method === "GET"){
       try{
         const _r = await fetch("https://api.telegram.org/bot"+BOT_TOKEN+"/getMe");
         const _j = await _r.json().catch(()=>({ok:false}));
-        return json({ok:true, worker:"v87.14", bot_username: _j.result ? ("@"+_j.result.username) : null, bot_name: _j.result ? _j.result.first_name : null, bot_id: _j.result ? _j.result.id : null, telegram_ok: !!_j.ok, raw: _j});
+        return json({ok:true, worker:"v87.15", bot_username: _j.result ? ("@"+_j.result.username) : null, bot_name: _j.result ? _j.result.first_name : null, bot_id: _j.result ? _j.result.id : null, telegram_ok: !!_j.ok, raw: _j});
       }catch(e){ return json({ok:false, error:String(e)}, 500); }
     }
     const _apiTop = async (method, body) => {
@@ -255,7 +255,7 @@ export default {
       }catch(e){}
     }
     if(url.pathname === "/version" && request.method === "GET"){
-      return json({ok:true, worker:"v87.14", stars_test:true, stars_price:1, stars_duration_hours:1, fix:"pre_checkout at TOP after url, any path + edit_post in admin_action + avatar_fx_test + loot v87.14 granting-capture"});
+      return json({ok:true, worker:"v87.15", stars_test:true, stars_price:1, stars_duration_hours:1, fix:"pre_checkout at TOP after url, any path + edit_post in admin_action + avatar_fx_test + loot v87.14 granting-capture"});
     }
     try{
       let _ap = url.pathname;
@@ -721,6 +721,30 @@ export default {
           return json({ok:false, error:"coupon already used"}, 409);
         }
         return json({ok:true, kind: kind, until: newUntil, value: newVal});
+      }catch(e){ return json({ok:false, error: String(e)}, 500); }
+    }
+    // v87.15 АДМИН-ТЕСТ: выдать купон бесплатно, без оплаты. ТОЛЬКО is_admin из токена — фронт это не решает, воркер проверяет.
+    if(url.pathname === "/loot_admin_grant" && request.method === "POST"){
+      try{
+        let auth = request.headers.get("Authorization") || "";
+        let body = await request.json().catch(()=>({}));
+        let token = auth.startsWith("Bearer ") ? auth.slice(7) : (body.token || body.session_token || "");
+        if(!token) return json({ok:false, error:"no token"}, 401);
+        let v = await p6VerifyToken(token, SESSION_SECRET, ADMIN_ID, SUPABASE_URL, SUPABASE_SERVICE_KEY, BLOCKED_IDS_ENV);
+        if(!v.ok) return json({ok:false, error: v.error||"invalid"}, 401);
+        if(!v.is_admin) return json({ok:false, error:"admin only"}, 403);
+        let tid = String(v.telegram_id);
+        let kind = String(body.kind||"");
+        let kinds = (kind === "all") ? ["glow","boost","title","cover","avatar_fx"] : [kind];
+        if(kinds.some(k=>["glow","boost","title","cover","avatar_fx"].indexOf(k)<0)) return json({ok:false, error:"bad kind"}, 400);
+        let exp = new Date(Date.now() + 30*24*3600*1000).toISOString();
+        let out = [];
+        for(let k of kinds){
+          let ins = await sbRest(SUPABASE_URL, SUPABASE_SERVICE_KEY, "POST", "boost_loot_coupons", "", {telegram_id: tid, kind: k, expires_at: exp, used:false});
+          if(ins && ins.ok) out.push(k);
+        }
+        if(!out.length) return json({ok:false, error:"coupon grant failed"}, 500);
+        return json({ok:true, admin_test:true, granted: out, expires_at: exp});
       }catch(e){ return json({ok:false, error: String(e)}, 500); }
     }
     if(url.pathname === "/stars_status" && (request.method === "POST" || request.method === "GET")){
